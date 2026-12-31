@@ -43,7 +43,7 @@
     let placementRecommendations = [];
     let reportOpen = false;
     let osInfo = "linux";
-    let appVersion = "v0.1.0";
+    let appVersion = "v0.2.0";
 
     const NAV_ANALYZE = [
         { id: "networks", label: "Networks", icon: "networks" },
