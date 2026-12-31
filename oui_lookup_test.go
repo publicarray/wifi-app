@@ -136,3 +136,20 @@ func TestMinimalOUIsSeed(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupBSSIDVendor(t *testing.T) {
+	o := &OUILookup{loaded: true, ouiMap: map[string]string{"58:D6:1F": "Ubiquiti Inc"}}
+	for bssid, want := range map[string]string{
+		"58:d6:1f:9f:14:2a": "Ubiquiti Inc",
+		"5a:d6:1f:9f:14:2a": "Ubiquiti Inc", // extra SSID of the same AP
+		"5c:d6:1f:9f:14:2a": "Unknown",
+		"":                  "Unknown",
+	} {
+		if got := o.LookupBSSIDVendor(bssid); got != want {
+			t.Errorf("LookupBSSIDVendor(%q) = %q, want %q", bssid, got, want)
+		}
+	}
+	if got := o.LookupVendor("5a:d6:1f:9f:14:2a"); got != "Unknown" {
+		t.Errorf("client lookup = %q, must not strip the random-MAC bit", got)
+	}
+}

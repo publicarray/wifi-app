@@ -325,7 +325,8 @@ func vhtQAMFromMCSMap(mcsMap uint16) int {
 func parseHECapabilities(data []byte, ap *AccessPoint) {
 	// Element ID 255 carries an Extension ID in byte 0 that selects between
 	// HE Capabilities (35), HE Operation (36), EHT Operation (106),
-	// Multi-Link (107) and EHT Capabilities (108).
+	// Spatial Reuse Parameter Set (39), Multi-Link (107) and EHT
+	// Capabilities (108).
 	if len(data) < 1 {
 		return
 	}
@@ -334,6 +335,8 @@ func parseHECapabilities(data []byte, ap *AccessPoint) {
 		parseHECapabilitiesElement(data[1:], ap)
 	case 36:
 		parseHEOperation(data[1:], ap)
+	case 39:
+		parseSpatialReuse(data[1:], ap)
 	case 106:
 		parseEHTOperation(data[1:], ap)
 	case 107:
@@ -365,12 +368,9 @@ func parseHECapabilitiesElement(data []byte, ap *AccessPoint) {
 	}
 
 	phyCap := data[6:17]
-	if (phyCap[2] & 0x10) != 0 {
+	// B22/B23 = full/partial bandwidth UL MU-MIMO, B33 = MU Beamformer (DL).
+	if (phyCap[2]&0xC0) != 0 || (phyCap[4]&0x02) != 0 {
 		ap.MUMIMO = true
-	}
-
-	if len(phyCap) >= 5 && ((phyCap[4]&0x08) != 0 || (phyCap[4]&0x10) != 0) {
-		ap.QAMSupport = 1024
 	}
 
 	if len(data) >= 19 {
@@ -385,6 +385,14 @@ func parseHECapabilitiesElement(data []byte, ap *AccessPoint) {
 		if maxStream > ap.MIMOStreams {
 			ap.MIMOStreams = maxStream
 		}
+		// HE-MCS 10 and 11 are the 1024-QAM rates; 9 and below top out at 256.
+		qam := 256
+		if maxHEMCSFromMap(rxMcsMap) >= 10 {
+			qam = 1024
+		}
+		if qam > ap.QAMSupport {
+			ap.QAMSupport = qam
+		}
 		if rate := maxPhyRateFromHEMCS(ap.ChannelWidth, maxHEMCSFromMap(rxMcsMap), maxStream); rate > 0 {
 			ap.MaxPhyRate = rate
 		}
@@ -398,6 +406,16 @@ func parseHEOperation(data []byte, ap *AccessPoint) {
 		return
 	}
 	ap.BSSColor = int(data[3] & 0x3F)
+}
+
+// parseSpatialReuse reads the Spatial Reuse Parameter Set element (IEEE
+// 802.11ax-2021 section 9.4.2.252). SR Control B1 = non-SRG OBSS PD SR
+// disallowed, B3 = SRG information (its own OBSS PD range) present.
+func parseSpatialReuse(data []byte, ap *AccessPoint) {
+	if len(data) < 1 {
+		return
+	}
+	ap.OBSSPD = data[0]&0x02 == 0 || data[0]&0x08 != 0
 }
 
 func parseEHTCapabilitiesElement(data []byte, ap *AccessPoint) {

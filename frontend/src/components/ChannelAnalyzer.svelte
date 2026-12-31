@@ -1,5 +1,6 @@
 <script>
     import { onMount, onDestroy } from "svelte";
+    import { groupRadios } from "../radios.js";
 
     export let networks = [];
     export let clientStats = null;
@@ -124,10 +125,11 @@
     $: bandAPs = collectSpectrumAPs(networks, spectrumBand);
     $: connectedBSSID = (clientStats?.bssid || "").toLowerCase();
     $: connectedAP = findConnectedAP(networks, connectedBSSID);
+    $: bandRadios = groupRadios(bandAPs, connectedBSSID);
     $: connectedOnBand = connectedAP && apBand(connectedAP) === spectrumBand;
 
     // Pick a sensible default channel when the band changes or APs first arrive
-    $: pickDefaultChannel(spectrumBand, bandAPs, connectedAP);
+    $: pickDefaultChannel(spectrumBand, bandRadios, connectedAP);
 
     function pickDefaultChannel(band, aps, connected) {
         if (userSelectedBand === band && selectedChannel != null) return;
@@ -155,7 +157,7 @@
     }
 
     // Stats for the active band (drives the toolbar KPI chips)
-    $: bandCounts = channelCounts(bandAPs);
+    $: bandCounts = channelCounts(bandRadios);
     $: activeChannels = new Set(bandAPs.map((a) => a.channel)).size;
     $: busiestEntry = Object.entries(bandCounts).sort(
         (a, b) => b[1] - a[1],
@@ -233,39 +235,30 @@
     let spectrumWidth = 900;
     let spectrumWrapper;
     const SPECTRUM_HEIGHT = 240;
-    const SPECTRUM_PAD = { top: 32, right: 16, bottom: 30, left: 44 };
+    const SPECTRUM_PAD = { top: 32, right: 16, bottom: 36, left: 44 };
     const SPECTRUM_Y_TICKS = [-40, -50, -60, -70, -80];
     const SPECTRUM_Y_MIN = -90;
     const SPECTRUM_Y_MAX = -30;
 
+    // These are reactive declarations, not plain functions, on purpose: Svelte
+    // can't see what a function reads, so markup calling a plain one would keep
+    // positions computed for an old width or band.
+
     // Real-frequency x-axis: spans from first channel's center to last
-    // channel's center, linearly mapped to the inner plot area in MHz.
-    function spectrumRangeGHz() {
-        const def = bandDef;
-        if (!def) return [0, 1];
-        const first = def.freqOf(def.channels[0]);
-        const last = def.freqOf(def.channels[def.channels.length - 1]);
-        // Pad half a channel width on each side so edge bells aren't clipped.
-        const padGHz = (def.widthDefault / 2) / 1000;
-        return [first - padGHz, last + padGHz];
-    }
-
-    function spectrumXForFreqGHz(freqGHz) {
-        const innerW =
-            spectrumWidth - SPECTRUM_PAD.left - SPECTRUM_PAD.right;
-        const [minF, maxF] = spectrumRangeGHz();
-        if (maxF === minF) return SPECTRUM_PAD.left;
-        return (
-            SPECTRUM_PAD.left +
-            ((freqGHz - minF) / (maxF - minF)) * innerW
-        );
-    }
-
-    function spectrumXForChannel(ch) {
-        const def = bandDef;
-        if (!def) return 0;
-        return spectrumXForFreqGHz(def.freqOf(ch));
-    }
+    // channel's center, padded half a channel so edge bars aren't clipped.
+    $: spectrumRangeGHz = [
+        bandDef.freqOf(bandDef.channels[0]) - bandDef.widthDefault / 2000,
+        bandDef.freqOf(bandDef.channels[bandDef.channels.length - 1]) +
+            bandDef.widthDefault / 2000,
+    ];
+    $: spectrumPxPerGHz =
+        (spectrumWidth - SPECTRUM_PAD.left - SPECTRUM_PAD.right) /
+        (spectrumRangeGHz[1] - spectrumRangeGHz[0]);
+    $: spectrumXForFreqGHz = (freqGHz) =>
+        SPECTRUM_PAD.left + (freqGHz - spectrumRangeGHz[0]) * spectrumPxPerGHz;
+    $: spectrumXForChannel = (ch) => spectrumXForFreqGHz(bandDef.freqOf(ch));
+    $: spectrumWidthPx = (channelWidthMHz) =>
+        (channelWidthMHz / 1000) * spectrumPxPerGHz;
 
     function spectrumYForSignal(dBm) {
         const innerH =
@@ -277,22 +270,28 @@
         );
     }
 
-    function spectrumWidthPx(channelWidthMHz) {
-        const innerW =
-            spectrumWidth - SPECTRUM_PAD.left - SPECTRUM_PAD.right;
-        const [minF, maxF] = spectrumRangeGHz();
-        const totalMHz = (maxF - minF) * 1000;
-        if (totalMHz <= 0) return 0;
-        return (channelWidthMHz / totalMHz) * innerW;
-    }
+    // One label per radio, moved up where it would cover another. Labels that
+    // run out of room are dropped; the table below still lists everything.
+    const LABEL_W = 130;
+    const LABEL_H = 13;
+    $: spectrumLabels = layoutLabels(bandRadiosSorted, spectrumXForChannel);
 
-    function bellPath(cx, cy, w, baseY) {
-        const w2 = w / 2;
-        return (
-            `M${cx - w2},${baseY} ` +
-            `C${cx - w2 * 0.35},${baseY} ${cx - w2 * 0.45},${cy} ${cx},${cy} ` +
-            `C${cx + w2 * 0.45},${cy} ${cx + w2 * 0.35},${baseY} ${cx + w2},${baseY} Z`
-        );
+    function layoutLabels(radios, xForChannel) {
+        const placed = [];
+        for (const ap of radios) {
+            const w = ap.channelWidth || bandDef.widthDefault;
+            const x = xForChannel(actualCenterChannel(ap.channel, w, spectrumBand));
+            let y = spectrumYForSignal(ap.signal) - 6;
+            const near = placed
+                .filter((p) => Math.abs(p.x - x) < LABEL_W)
+                .sort((a, b) => b.y - a.y);
+            for (const p of near) {
+                if (Math.abs(p.y - y) < LABEL_H) y = p.y - LABEL_H;
+            }
+            if (y < SPECTRUM_PAD.top + 8) continue;
+            placed.push({ x, y, ap });
+        }
+        return placed;
     }
 
     function colorForSignal(dBm, isConnected) {
@@ -337,15 +336,15 @@
     });
     onDestroy(() => spectrumRO?.disconnect());
 
-    $: bandAPsSorted = [...bandAPs].sort((a, b) => a.signal - b.signal);
+    $: bandRadiosSorted = [...bandRadios].sort((a, b) => a.signal - b.signal);
 
     // ── Channel detail panel computations ───────────────────
     $: detail = computeDetail(
         selectedChannel,
         spectrumBand,
         bandDef,
-        apsOnSelected,
-        apsOverlapSelected,
+        groupRadios(apsOnSelected, connectedBSSID),
+        groupRadios(apsOverlapSelected, connectedBSSID),
         connectedAP,
     );
 
@@ -462,7 +461,7 @@
         <div class="toolbar-spacer"></div>
         <span class="kpi-chip">
             <span class="kpi-label">APs</span>
-            <span class="kpi-value">{bandAPs.length}</span>
+            <span class="kpi-value">{bandRadios.length}</span>
         </span>
         <span class="kpi-chip">
             <span class="kpi-label">Active</span>
@@ -620,7 +619,7 @@
                         />
                     {/each}
 
-                    {#each bandAPsSorted as ap (ap.bssid + ap.channel)}
+                    {#each bandRadiosSorted as ap (ap.bssid + ap.channel)}
                         {@const apW = ap.channelWidth || bandDef.widthDefault}
                         {@const centerCh = actualCenterChannel(
                             ap.channel,
@@ -659,24 +658,29 @@
                             fill-opacity={isConn ? 0.45 : 0.32}
                             stroke="none"
                         />
+                    {/each}
+
+                    {#each spectrumLabels as { x, y, ap } (ap.bssid + ap.channel)}
                         <text
-                            x={cx}
-                            y={cy - 6}
-                            fill={color}
+                            {x}
+                            {y}
+                            fill={colorForSignal(
+                                ap.signal,
+                                connectedBSSID &&
+                                    ap.bssid?.toLowerCase() === connectedBSSID,
+                            )}
                             font-size="10.5"
                             font-weight="600"
                             text-anchor="middle"
-                            style="pointer-events: none"
-                        >{spectrumTrunc(ap.ssid, 14)}</text>
-                        <text
-                            x={cx}
-                            y={cy - 18}
-                            fill="var(--fg-3)"
-                            font-size="9"
-                            font-family="var(--font-mono)"
-                            text-anchor="middle"
-                            style="pointer-events: none"
-                        >{ap.signal}</text>
+                            style="pointer-events: none; paint-order: stroke; stroke: var(--bg-1); stroke-width: 3px; stroke-linejoin: round"
+                        >{spectrumTrunc(ap.ssid || "Hidden", 14)}{ap.networkCount > 1
+                                ? ` +${ap.networkCount - 1}`
+                                : ""}<tspan
+                                dx="5"
+                                fill="var(--fg-2)"
+                                font-size="9"
+                                font-weight="400"
+                                font-family="var(--font-mono)">{ap.signal}</tspan></text>
                     {/each}
 
                     <line
@@ -854,8 +858,10 @@
                     <div>
                         <div class="panel-title">Access points</div>
                         <div class="ch-sub">
-                            {apsOnSelected.length} on ch {detail.ch}{#if apsOverlapSelected.length}
-                                · {apsOverlapSelected.length} overlapping
+                            {apsOnSelected.length} network{apsOnSelected.length === 1 ? "" : "s"}
+                            from {detail.totalAps} AP{detail.totalAps === 1 ? "" : "s"}
+                            on ch {detail.ch}{#if detail.overlapCount}
+                                {" "}· {detail.overlapCount} overlapping
                             {/if}
                         </div>
                     </div>

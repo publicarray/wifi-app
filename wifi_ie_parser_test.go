@@ -250,3 +250,43 @@ func TestParseInformationElements_BeaconHexFromHelper(t *testing.T) {
 		t.Errorf("ap = %+v", ap)
 	}
 }
+
+func TestParseInformationElements_HECapsFromRealAP(t *testing.T) {
+	// Captured from a UniFi U6-class AP: 2 streams, HE-MCS 0-11, MU beamformer.
+	he := []byte{35,
+		0x01, 0x00, 0x08, 0x1a, 0x44, 0x10, // MAC caps
+		0x04, 0x20, 0xce, 0x92, 0x6f, 0x09, 0xaf, 0x08, 0x11, 0x0c, 0x00, // PHY caps
+		0xfa, 0xff, 0xfa, 0xff, // RX/TX MCS maps
+	}
+	var ap AccessPoint
+	parseInformationElements(buildIE(255, he), &ap)
+	if !ap.MUMIMO || ap.QAMSupport != 1024 || ap.MIMOStreams != 2 || ap.TWTSupport {
+		t.Errorf("MUMIMO=%v QAM=%d streams=%d TWT=%v, want true 1024 2 false",
+			ap.MUMIMO, ap.QAMSupport, ap.MIMOStreams, ap.TWTSupport)
+	}
+
+	// Same radio without any MU-MIMO bits and limited to HE-MCS 0-9. The
+	// Doppler (byte 2, 0x10) and beamformee-STS (byte 4) bits stay set.
+	he[1+6+2] = 0x1e
+	he[1+6+4] = 0x6d
+	he[18], he[19] = 0xf5, 0xff
+	ap = AccessPoint{}
+	parseInformationElements(buildIE(255, he), &ap)
+	if ap.MUMIMO || ap.QAMSupport != 256 {
+		t.Errorf("MUMIMO=%v QAM=%d, want false 256", ap.MUMIMO, ap.QAMSupport)
+	}
+}
+
+func TestParseInformationElements_SpatialReuse(t *testing.T) {
+	for control, want := range map[byte]bool{
+		0x03: false, // everything disallowed (as sent by the AP above)
+		0x01: true,  // non-SRG OBSS PD allowed
+		0x0a: true,  // non-SRG disallowed, but an SRG range is given
+	} {
+		var ap AccessPoint
+		parseInformationElements(buildIE(255, []byte{39, control}), &ap)
+		if ap.OBSSPD != want {
+			t.Errorf("SR control %#02x: OBSSPD = %v, want %v", control, ap.OBSSPD, want)
+		}
+	}
+}

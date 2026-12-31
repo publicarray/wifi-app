@@ -83,26 +83,13 @@
         return worst;
     }
 
-    function lastAckAge(history) {
-        if (!history || history.length === 0) return null;
-        const last = history[history.length - 1];
-        const t =
-            typeof last.timestamp === "number"
-                ? last.timestamp
-                : Date.parse(last.timestamp || "");
-        if (Number.isNaN(t)) return null;
-        const sec = Math.max(0, Math.round((Date.now() - t) / 1000));
-        if (sec < 60) return `${sec}s ago`;
-        if (sec < 3600) return `${Math.round(sec / 60)}m ago`;
-        return `${Math.round(sec / 3600)}h ago`;
-    }
-
     $: connected = !!(clientStats && clientStats.connected);
 
     $: bandLabel = bandFromFreq(clientStats?.frequency);
 
     $: worst5m = worstSignal(clientStats?.signalHistory);
-    $: ackAge = lastAckAge(clientStats?.signalHistory);
+    // Real readings are negative; 0 means the platform doesn't report one.
+    $: ackSignal = clientStats?.lastAckSignal < 0 ? clientStats.lastAckSignal : null;
 
     // Section visibility — only render Roaming if we have events.
     $: hasRoaming =
@@ -286,7 +273,7 @@
                             <span class="v mono">
                                 {#if connectedAP?.security}
                                     {connectedAP.security}{#if joinCiphers(connectedAP.securityCiphers)}
-                                        · {joinCiphers(
+                                        {" "}· {joinCiphers(
                                             connectedAP.securityCiphers,
                                         )}
                                     {/if}{#if connectedAP.pmf}
@@ -455,23 +442,23 @@
                             <div class="meter-value-row">
                                 <span
                                     class="meter-value mono tone-{signalTone(
-                                        clientStats.lastAckSignal,
+                                        ackSignal,
                                     )}"
-                                    >{isNumber(clientStats.lastAckSignal)
-                                        ? `${clientStats.lastAckSignal} dBm`
+                                    >{ackSignal != null
+                                        ? `${ackSignal} dBm`
                                         : "—"}</span
                                 >
-                                {#if ackAge}
-                                    <span class="meter-sub mono">{ackAge}</span>
+                                {#if ackSignal == null}
+                                    <span class="meter-sub mono">n/a</span>
                                 {/if}
                             </div>
                             <div class="bar-track">
                                 <div
                                     class="bar-fill tone-{signalTone(
-                                        clientStats.lastAckSignal,
+                                        ackSignal,
                                     )}"
                                     style="width: {signalPct(
-                                        clientStats.lastAckSignal,
+                                        ackSignal,
                                     )}%"
                                 ></div>
                             </div>
@@ -661,7 +648,7 @@
                 <div class="panel-header">
                     <div class="panel-title">Advanced capabilities</div>
                     <div class="panel-sub">
-                        Negotiated with AP on association
+                        Advertised by the AP
                     </div>
                 </div>
                 <div class="panel-body capability-body">

@@ -86,7 +86,7 @@ func (p *systemProfilerParser) ParseScan(output []byte) ([]AccessPoint, error) {
 					Band:            band,
 					Signal:          signal,
 					SignalQuality:   signalToQuality(signal),
-					Vendor:          p.ouiLookup.LookupVendor(bssid),
+					Vendor:          p.ouiLookup.LookupBSSIDVendor(bssid),
 					LastSeen:        time.Now(),
 					Capabilities:    []string{},
 					ChannelWidth:    channelWidth,

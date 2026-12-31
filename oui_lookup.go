@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -404,6 +405,22 @@ func (o *OUILookup) LookupVendor(macAddress string) string {
 	}
 
 	return "Unknown"
+}
+
+// LookupBSSIDVendor is LookupVendor for access points. APs derive the BSSIDs of
+// additional SSIDs from their own MAC by setting the locally-administered bit,
+// so an unknown one is retried with that bit cleared. Not for client MACs:
+// there the bit means a random address, and any match would be coincidence.
+func (o *OUILookup) LookupBSSIDVendor(bssid string) string {
+	vendor := o.LookupVendor(bssid)
+	if vendor != "Unknown" || len(bssid) < 2 {
+		return vendor
+	}
+	first, err := strconv.ParseUint(bssid[:2], 16, 8)
+	if err != nil || first&0x02 == 0 {
+		return vendor
+	}
+	return o.LookupVendor(fmt.Sprintf("%02X", first&^0x02) + bssid[2:])
 }
 
 // IsLoaded returns whether the OUI database has been loaded

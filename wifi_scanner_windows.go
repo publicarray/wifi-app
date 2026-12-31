@@ -446,7 +446,7 @@ func (p *windowsParser) bssEntryToAccessPoint(entry *WLAN_BSS_ENTRY) AccessPoint
 	ap := AccessPoint{
 		SSID:          ssid,
 		BSSID:         bssid,
-		Vendor:        p.ouiLookup.LookupVendor(bssid),
+		Vendor:        p.ouiLookup.LookupBSSIDVendor(bssid),
 		Frequency:     frequency,
 		Channel:       channel,
 		ChannelWidth:  20,

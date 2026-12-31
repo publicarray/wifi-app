@@ -531,7 +531,7 @@ func coreWLANScanNetworks(iface string) ([]AccessPoint, error) {
 			ap.Security = "Open"
 		}
 		if defaultOUILookup != nil {
-			ap.Vendor = defaultOUILookup.LookupVendor(ap.BSSID)
+			ap.Vendor = defaultOUILookup.LookupBSSIDVendor(ap.BSSID)
 		}
 		ap.DFS = isDFSChannel(ap.Channel)
 		aps = append(aps, ap)

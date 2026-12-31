@@ -225,7 +225,7 @@ func (p *mdlayherParser) convertBSSToAccessPoint(bss *wifi.BSS) []AccessPoint {
 	ap := AccessPoint{
 		SSID:         bss.SSID,
 		BSSID:        bss.BSSID.String(),
-		Vendor:       p.ouiLookup.LookupVendor(bss.BSSID.String()),
+		Vendor:       p.ouiLookup.LookupBSSIDVendor(bss.BSSID.String()),
 		LastSeen:     time.Now().Add(-bss.LastSeen),
 		Capabilities: []string{},
 	}
