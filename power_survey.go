@@ -308,7 +308,14 @@ func (s *powerSurvey) status() PowerSurveyStatus {
 		TargetDbm: powerTargetDbm, Radios: make([]PowerRadioReport, 0, len(s.radios)),
 	}
 	for _, r := range s.radios {
-		out.Radios = append(out.Radios, r.evaluate())
+		rep := r.evaluate()
+		if !s.running && rep.Verdict == powerCollecting && rep.Samples > 0 {
+			rep.Summary = fmt.Sprintf("Stopped with %d of %d samples, too few for advice. Walk again for longer.", rep.Samples, powerMinSamples)
+			if rep.Samples >= powerMinSamples {
+				rep.Summary = "The signal barely changed during this walk, so there is no advice. Walk again, to the furthest places that need WiFi."
+			}
+		}
+		out.Radios = append(out.Radios, rep)
 	}
 	slices.SortFunc(out.Radios, func(a, b PowerRadioReport) int {
 		if c := strings.Compare(a.Name, b.Name); c != 0 {

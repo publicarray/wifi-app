@@ -181,14 +181,18 @@ func (a *App) exportToCSV(networks []Network) (string, error) {
 			hasIssues = "Yes"
 		}
 		for _, ap := range network.AccessPoints {
+			noise, snr := "", "" // blank when the platform reports no noise level
+			if ap.Noise != 0 {
+				noise, snr = strconv.Itoa(ap.Noise), strconv.Itoa(ap.SNR)
+			}
 			if err := w.Write([]string{
 				ap.SSID,
 				ap.BSSID,
 				ap.Vendor,
 				strconv.Itoa(ap.Signal),
 				strconv.Itoa(ap.SignalQuality),
-				strconv.Itoa(ap.Noise),
-				strconv.Itoa(ap.SNR),
+				noise,
+				snr,
 				strconv.Itoa(ap.Channel),
 				strconv.Itoa(ap.ChannelWidth),
 				strconv.Itoa(ap.Frequency),

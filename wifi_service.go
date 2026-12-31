@@ -38,7 +38,12 @@ type apSignalEntry struct {
 	ssid     string
 	points   []SignalDataPoint
 	lastSeen time.Time
+	busy     []int // latest channel utilisation readings, if the AP reports it
 }
+
+// A single utilisation reading swings with every download, so advice needs
+// about a minute of them.
+const busyAdviceSamples = 15
 
 // WiFiService manages WiFi scanning and data aggregation
 type WiFiService struct {
@@ -600,13 +605,9 @@ func (ws *WiFiService) countOverlappingChannels(channel int, channelMap map[int]
 // Returns a non-nil RoamingEvent when this tick detected a BSSID transition;
 // the caller emits it after releasing the lock.
 func (ws *WiFiService) updateClientStatsLocked(iface string, linkInfo map[string]string, linkErr error, stationStats map[string]string, stationErr error, gateway, localIP string) *RoamingEvent {
-	if linkErr != nil {
-		ws.clientStats.Connected = false
-		return nil
-	}
-
-	if linkInfo["connected"] == "false" {
-		ws.clientStats.Connected = false
+	if linkErr != nil || linkInfo["connected"] == "false" {
+		// Without a link the last AP's details would read as current.
+		ws.clientStats = ClientStats{Interface: iface}
 		return nil
 	}
 
@@ -671,14 +672,17 @@ func (ws *WiFiService) updateClientStatsLocked(iface string, linkInfo map[string
 			parsedStd, parsedWidth, parsedMimo := parseBitrateInfo(txBitrateInfo)
 			// The rate describes the latest frame. Right after joining that can
 			// be a slow legacy one (or nothing yet), so let later frames
-			// improve on it, but never the other way round.
+			// improve on it, but don't let a legacy one undo that.
 			std := ws.clientStats.WiFiStandard
 			if std == "" || std == "Unknown" || strings.HasPrefix(std, "Legacy") {
 				ws.clientStats.WiFiStandard = parsedStd
 			}
 			if linkInfo["channel_width"] == "" && stationStats["channel_width"] == "" {
-				width, _ := strconv.Atoi(parsedWidth)
-				ws.clientStats.ChannelWidth = max(ws.clientStats.ChannelWidth, width)
+				// Legacy frames are always 20 MHz and say nothing about the link.
+				// Others are followed both ways: APs do change width.
+				if ws.clientStats.ChannelWidth == 0 || !strings.HasPrefix(parsedStd, "Legacy") {
+					ws.clientStats.ChannelWidth, _ = strconv.Atoi(parsedWidth)
+				}
 			}
 			if parsedMimo != "" && parsedMimo != "1x1" {
 				ws.clientStats.MIMOConfig = parsedMimo
@@ -829,6 +833,9 @@ func (ws *WiFiService) recordAPSignalHistoryLocked(aps []AccessPoint, ts time.Ti
 			entry.ssid = ap.SSID
 		}
 		entry.lastSeen = ts
+		if ap.BSSLoadUtilization != nil {
+			entry.busy = appendCapped(entry.busy, *ap.BSSLoadUtilization, busyAdviceSamples)
+		}
 		entry.points = appendCapped(entry.points, SignalDataPoint{
 			Timestamp: ts,
 			Signal:    ap.Signal,
@@ -944,12 +951,17 @@ func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 	// typical sticky client.
 	stickyClient := ws.isStickyClientLocked()
 
+	// Durations are measured from one scan to the next, so even an instant
+	// roam shows up as one scan interval.
+	slowRoamMs := (ws.config.Get().ScanInterval() + 2*time.Second).Milliseconds()
+
 	if len(ws.roamingHistory) == 0 {
 		if stickyClient {
-			return RoamingQualityReport{StickyClient: true, RoamingAdvice: stickyClientAdvice}
+			return RoamingQualityReport{StickyClient: true, RoamingAdvice: stickyClientAdvice, SlowRoamThresholdMs: slowRoamMs}
 		}
 		return RoamingQualityReport{
-			RoamingAdvice: "No roaming data available yet. Connect to a network with multiple APs to see roaming analysis.",
+			SlowRoamThresholdMs: slowRoamMs,
+			RoamingAdvice:       "Walk from one access point to another with this device to see how it roams.",
 		}
 	}
 
@@ -960,9 +972,9 @@ func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 
 	// Duration aggregates. We skip DurationMs==0 entries when computing the
 	// average so a single "unbounded" first roam doesn't pull the mean down.
-	// Max is similarly skipped. SlowRoamCount uses the 2000 ms threshold as
-	// per the plan — anything over that is the "auth issues" tier, not just
-	// "a bit slower than 802.11r would manage".
+	// Max is similarly skipped. SlowRoamCount counts roams that surely took
+	// 2 s or more: the "auth issues" tier, not just "a bit slower than 802.11r
+	// would manage".
 	var totalDurationMs int64
 	var maxDurationMs int64
 	durationSamples := 0
@@ -982,7 +994,7 @@ func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 			if event.DurationMs > maxDurationMs {
 				maxDurationMs = event.DurationMs
 			}
-			if event.DurationMs >= 2000 {
+			if event.DurationMs >= slowRoamMs {
 				slowRoamCount++
 			}
 		}
@@ -1045,6 +1057,8 @@ func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 		AvgRoamDurationMs: avgDurationMs,
 		MaxRoamDurationMs: maxDurationMs,
 		SlowRoamCount:     slowRoamCount,
+
+		SlowRoamThresholdMs: slowRoamMs,
 	}
 }
 
@@ -1074,10 +1088,16 @@ func (ws *WiFiService) GetAPPlacementRecommendations() []string {
 				recommendations = append(recommendations,
 					fmt.Sprintf("'%s' uses 2.4 GHz channel %d, which overlaps its neighbours. Use 1, 6 or 11", network.SSID, ap.Channel))
 			}
-			if ap.BSSLoadUtilization != nil && *ap.BSSLoadUtilization >= 60 {
-				recommendations = append(recommendations,
-					fmt.Sprintf("Channel %d is %d%% busy according to the access point %s. Consider a quieter channel",
-						ap.Channel, *ap.BSSLoadUtilization, ap.BSSID))
+			if entry := ws.apSignalHistory[ap.BSSID]; entry != nil && len(entry.busy) >= busyAdviceSamples {
+				sum := 0
+				for _, b := range entry.busy {
+					sum += b
+				}
+				if avg := sum / len(entry.busy); avg >= 60 {
+					recommendations = append(recommendations,
+						fmt.Sprintf("Channel %d has been %d%% busy on average over the last %d scans, according to the access point %s. Consider a quieter channel",
+							ap.Channel, avg, len(entry.busy), ap.BSSID))
+				}
 			}
 		}
 	}

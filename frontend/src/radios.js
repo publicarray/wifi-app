@@ -11,15 +11,17 @@ function sameRadio(a, b) {
     // The controller's word is final when both are matched to a device.
     if (a.unifiDeviceId && b.unifiDeviceId)
         return a.unifiDeviceId === b.unifiDeviceId;
-    // One radio is heard at one level, give or take fading between beacons.
-    if (Math.abs(a.signal - b.signal) > 10) return false;
     // Vendors derive the extra BSSIDs by changing the first octet plus either
     // the 4th octet (in 0x10 steps) or the last octet (within a block of 16).
     const x = octets(a.bssid);
     const y = octets(b.bssid);
     if (!x || !y || x[1] !== y[1] || x[2] !== y[2] || x[4] !== y[4]) return false;
-    if (x[5] === y[5]) return (x[3] & 0x0f) === (y[3] & 0x0f);
-    return x[3] === y[3] && x[5] >> 4 === y[5] >> 4;
+    // One radio is heard at one level, give or take fading between beacons.
+    // Some cards report a beacon caught from a neighbouring channel some 15 dB
+    // too low, so allow for that where the addresses leave little doubt.
+    const gap = Math.abs(a.signal - b.signal);
+    if (x[5] === y[5]) return gap <= 20 && (x[3] & 0x0f) === (y[3] & 0x0f);
+    return gap <= 10 && x[3] === y[3] && x[5] >> 4 === y[5] >> 4;
 }
 
 // A radio doesn't offer the same network twice, so two BSSIDs with the same

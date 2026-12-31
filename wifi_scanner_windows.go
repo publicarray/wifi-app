@@ -538,7 +538,12 @@ func (s *windowsScanner) GetConnectionInfo(iface string) (ConnectionInfo, error)
 	)
 
 	if ret != 0 {
-		return ConnectionInfo{Connected: false}, nil
+		// Windows answers "invalid state" when there is simply no connection.
+		if syscall.Errno(ret) == windows.ERROR_INVALID_STATE {
+			return ConnectionInfo{Connected: false}, nil
+		}
+		slog.Warn("reading the WiFi connection failed", "ret", ret)
+		return ConnectionInfo{}, wlanError("WlanQueryInterface", ret)
 	}
 
 	if connAttr == nil {
@@ -548,6 +553,7 @@ func (s *windowsScanner) GetConnectionInfo(iface string) (ConnectionInfo, error)
 	defer wlanFreeMemory.Call(uintptr(unsafe.Pointer(connAttr)))
 
 	if connAttr.State != wlanInterfaceStateConnected {
+		slog.Info("WiFi is not connected", "state", connAttr.State)
 		return ConnectionInfo{Connected: false}, nil
 	}
 
@@ -955,7 +961,8 @@ func phyTypeToStandard(phyType uint32) string {
 
 // formatRateInfoFromAssoc synthesizes a rate info string for parseBitrateInfo
 // (wifi_utils.go). Windows exposes the PHY type and rate but no MCS or stream
-// count; the streams are the fewest that can carry the rate.
+// count; the streams are the fewest that can carry the rate. "At least one" is
+// no information, so that is left out.
 func formatRateInfoFromAssoc(info ConnectionInfo) string {
 	var prefix string
 	switch info.WiFiStandard {
@@ -975,7 +982,7 @@ func formatRateInfoFromAssoc(info ConnectionInfo) string {
 	if info.ChannelWidth > 0 {
 		parts = append(parts, fmt.Sprintf("%dMHz", info.ChannelWidth))
 	}
-	if nss := minStreams(max(info.RxBitrate, info.TxBitrate), info.ChannelWidth, prefix); nss > 0 {
+	if nss := minStreams(max(info.RxBitrate, info.TxBitrate), info.ChannelWidth, prefix); nss > 1 {
 		if prefix == "HT" {
 			parts = append(parts, fmt.Sprintf("HT-MCS %d", (nss-1)*8)) // HT encodes streams in the MCS
 		} else {

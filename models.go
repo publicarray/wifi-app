@@ -180,7 +180,7 @@ type ChannelInfo struct {
 // Duration aggregates (AvgRoamDurationMs, MaxRoamDurationMs, SlowRoamCount)
 // are derived from RoamingEvent.DurationMs and inherit its "±1 scan
 // interval" uncertainty — see RoamingEvent for details. SlowRoamCount uses
-// the 2000 ms "auth issues" threshold from the plan; a small number of slow
+// SlowRoamThresholdMs, which allows for that; a small number of slow
 // roams is a quality-of-service indicator, not a fault.
 type RoamingQualityReport struct {
 	TotalRoams        int    `json:"totalRoams"`
@@ -194,6 +194,9 @@ type RoamingQualityReport struct {
 	AvgRoamDurationMs int64  `json:"avgRoamDurationMs"`
 	MaxRoamDurationMs int64  `json:"maxRoamDurationMs"`
 	SlowRoamCount     int    `json:"slowRoamCount"`
+	// SlowRoamThresholdMs is the measured duration from which a roam surely
+	// took 2 s or more, whatever happened between the two scans.
+	SlowRoamThresholdMs int64 `json:"slowRoamThresholdMs"`
 }
 
 // LatencyProbe is a single RTT measurement toward a target. One probe per

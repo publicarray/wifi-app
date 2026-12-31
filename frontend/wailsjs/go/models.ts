@@ -561,6 +561,7 @@ export namespace main {
 	    avgRoamDurationMs: number;
 	    maxRoamDurationMs: number;
 	    slowRoamCount: number;
+	    slowRoamThresholdMs: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new RoamingQualityReport(source);
@@ -579,6 +580,7 @@ export namespace main {
 	        this.avgRoamDurationMs = source["avgRoamDurationMs"];
 	        this.maxRoamDurationMs = source["maxRoamDurationMs"];
 	        this.slowRoamCount = source["slowRoamCount"];
+	        this.slowRoamThresholdMs = source["slowRoamThresholdMs"];
 	    }
 	}
 	

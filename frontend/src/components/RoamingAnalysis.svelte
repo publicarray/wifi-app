@@ -52,27 +52,14 @@
         return "metric-neutral";
     }
 
-    // Duration tiers match the plan's guidance + the DurationMs doc on the Go
-    // side: <500 ms healthy, 500–2000 ms slow, >=2000 ms bad ("auth issues").
-    function durationTier(ms) {
-        if (!Number.isFinite(ms) || ms <= 0) return "unknown";
-        if (ms < 500) return "good";
-        if (ms < 2000) return "slow";
-        return "bad";
-    }
-
-    function durationClass(ms) {
-        const t = durationTier(ms);
-        if (t === "good") return "metric-good";
-        if (t === "slow") return "metric-neutral";
-        if (t === "bad") return "metric-bad";
-        return "";
-    }
+    // A duration is the time between two scans, so it can prove a roam slow
+    // (past the backend's threshold) but never fast.
+    $: slowMs = roamingMetrics?.slowRoamThresholdMs || Infinity;
 
     function formatDuration(ms) {
         if (!Number.isFinite(ms) || ms <= 0) return "—";
-        if (ms < 1000) return `${Math.round(ms)} ms`;
-        return `${(ms / 1000).toFixed(1)} s`;
+        if (ms < 1000) return `< ${Math.round(ms)} ms`;
+        return `< ${(ms / 1000).toFixed(1)} s`;
     }
 
     function formatTime(ts) {
@@ -150,35 +137,39 @@
     // Behavior checklist: tone is one of "ok" | "warn" | "bad" | "unknown".
     $: behaviorRows = (() => {
         const rows = [];
+        // Without a single roam there is nothing to approve of.
+        const roamed = kpi.total > 0;
+        const fine = roamed ? "ok" : "unknown";
+        const none = "No roams seen yet.";
         rows.push({
             label: "Excessive roaming",
-            tone: roamingMetrics?.excessiveRoaming ? "warn" : "ok",
+            tone: roamingMetrics?.excessiveRoaming ? "warn" : fine,
             detail: roamingMetrics?.excessiveRoaming
-                ? "More than 10 roams/hr — investigate AP coverage and roaming aggressiveness."
-                : "Below 10 roams/hr threshold.",
+                ? "Your device switches AP very often. Check for APs that overlap too much."
+                : roamed ? "Your device doesn't switch AP unusually often." : none,
         });
         rows.push({
             label: "Sticky client",
-            tone: roamingMetrics?.stickyClient ? "warn" : "ok",
+            tone: roamingMetrics?.stickyClient ? "warn" : fine,
             detail: roamingMetrics?.stickyClient
-                ? "Client lingers on weak APs instead of roaming. Lower the min-RSSI threshold or check 802.11k support."
-                : "Client leaves APs near the expected RSSI threshold.",
+                ? "Client lingers on weak APs instead of roaming. Raise the AP's minimum RSSI or check 802.11k support."
+                : roamed ? "Not holding on to a weak AP right now." : none,
         });
         rows.push({
             label: "Ping-pong between APs",
-            tone: pingPongDetected ? "warn" : "ok",
+            tone: pingPongDetected ? "warn" : fine,
             detail: pingPongDetected
                 ? "A→B→A oscillation observed within 90 s — the APs may overlap too much, or both be weak there. The AP power check shows which."
-                : "No oscillation detected in recent history.",
+                : roamed ? "No switching back and forth in recent history." : none,
         });
         rows.push({
             label: "Slow roams (≥ 2 s)",
             tone:
-                (roamingMetrics?.slowRoamCount || 0) > 0 ? "warn" : "ok",
+                (roamingMetrics?.slowRoamCount || 0) > 0 ? "warn" : fine,
             detail:
                 (roamingMetrics?.slowRoamCount || 0) > 0
-                    ? `${roamingMetrics.slowRoamCount} slow roam${roamingMetrics.slowRoamCount === 1 ? "" : "s"} — likely auth or 802.1X delays.`
-                    : "All roams completed in under 2 seconds.",
+                    ? `${roamingMetrics.slowRoamCount} slow roam${roamingMetrics.slowRoamCount === 1 ? "" : "s"} — often a login (802.1X) delay, or no coverage in between.`
+                    : roamed ? "No roam was clearly slower than 2 seconds." : none,
         });
         if (connectedAP) {
             rows.push({
@@ -199,7 +190,16 @@
         return rows;
     })();
 
-    $: anyBehaviorIssue = behaviorRows.some((r) => r.tone !== "ok");
+    $: anyBehaviorIssue = behaviorRows.some((r) => r.tone === "warn");
+    // The backend's advice covers these three; other findings are only in the
+    // list, where its "working well" would contradict them.
+    $: advice =
+        anyBehaviorIssue &&
+        !roamingMetrics?.excessiveRoaming &&
+        !roamingMetrics?.stickyClient &&
+        !roamingMetrics?.slowRoamCount
+            ? "See the items marked Review above."
+            : roamingMetrics?.roamingAdvice;
 </script>
 
 <div class="roaming-analysis-container">
@@ -219,13 +219,13 @@
             <div class="kpi-tile">
                 <div class="kpi-label">Total roams</div>
                 <div class="kpi-value mono">{kpi.total}</div>
-                <div class="kpi-sub mono">past 24h</div>
+                <div class="kpi-sub mono">since the app started</div>
             </div>
             <div class="kpi-tile">
                 <div class="kpi-label">Good roams</div>
                 <div class="kpi-value mono kpi-ok">{kpi.good}</div>
                 <div class="kpi-sub mono">
-                    {goodPct}% · improved ≥ 6 dBm
+                    {kpi.total ? `${goodPct}% · ` : ""}same or stronger signal
                 </div>
             </div>
             <div class="kpi-tile">
@@ -234,16 +234,16 @@
                     class="kpi-value mono"
                     class:kpi-warn={kpi.bad > 0}
                 >{kpi.bad}</div>
-                <div class="kpi-sub mono">{badPct}% · marginal gain</div>
+                <div class="kpi-sub mono">{kpi.total ? `${badPct}% · ` : ""}weaker signal</div>
             </div>
             <div class="kpi-tile">
                 <div class="kpi-label">Avg Δ signal</div>
                 <div
                     class="kpi-value mono"
-                    class:kpi-ok={kpi.avgDelta >= 0}
+                    class:kpi-ok={kpi.total > 0 && kpi.avgDelta >= 0}
                     class:kpi-bad={kpi.avgDelta < 0}
                 >
-                    {kpi.avgDelta > 0 ? "+" : ""}{kpi.avgDelta} dBm
+                    {kpi.total ? `${kpi.avgDelta > 0 ? "+" : ""}${kpi.avgDelta} dB` : "—"}
                 </div>
                 <div class="kpi-sub mono">post-roam vs. pre</div>
             </div>
@@ -255,23 +255,19 @@
                 <div class="kpi-label">Avg duration</div>
                 <div
                     class="kpi-value mono"
-                    class:kpi-ok={durationTier(roamingMetrics.avgRoamDurationMs) === "good"}
-                    class:kpi-warn={durationTier(roamingMetrics.avgRoamDurationMs) === "slow"}
-                    class:kpi-bad={durationTier(roamingMetrics.avgRoamDurationMs) === "bad"}
+                    class:kpi-warn={roamingMetrics.avgRoamDurationMs >= slowMs}
                 >
                     {formatDuration(roamingMetrics.avgRoamDurationMs)}
                 </div>
                 <div class="kpi-sub mono">
-                    capped by scan interval
+                    upper limit
                 </div>
             </div>
             <div class="kpi-tile">
                 <div class="kpi-label">Max duration</div>
                 <div
                     class="kpi-value mono"
-                    class:kpi-ok={durationTier(roamingMetrics.maxRoamDurationMs) === "good"}
-                    class:kpi-warn={durationTier(roamingMetrics.maxRoamDurationMs) === "slow"}
-                    class:kpi-bad={durationTier(roamingMetrics.maxRoamDurationMs) === "bad"}
+                    class:kpi-warn={roamingMetrics.maxRoamDurationMs >= slowMs}
                 >
                     {formatDuration(roamingMetrics.maxRoamDurationMs)}
                 </div>
@@ -285,7 +281,7 @@
                 >
                     {roamingMetrics.slowRoamCount || 0}
                 </div>
-                <div class="kpi-sub mono">≥ 2 s · auth delay</div>
+                <div class="kpi-sub mono">surely ≥ 2 s</div>
             </div>
         </div>
 
@@ -318,7 +314,7 @@
                             {:else if row.tone === "bad"}
                                 ✕ Issue
                             {:else}
-                                ? Unknown
+                                No data
                             {/if}
                         </span>
                     </div>
@@ -366,12 +362,9 @@
                             </div>
                             <span
                                 class="mono t-duration"
-                                class:t-d-warn={durationTier(event.durationMs) ===
-                                    "slow"}
-                                class:t-d-bad={durationTier(event.durationMs) ===
-                                    "bad"}
-                                title={durationTier(event.durationMs) === "bad"
-                                    ? "Roam took over 2 s — likely auth delay"
+                                class:t-d-bad={event.durationMs >= slowMs}
+                                title={event.durationMs >= slowMs
+                                    ? "Took over 2 s: often a login delay, or no coverage in between"
                                     : ""}
                             >
                                 {formatDuration(event.durationMs)}
@@ -404,25 +397,29 @@
         <div
             class="advice-card"
             class:advice-warn={anyBehaviorIssue}
-            class:advice-ok={!anyBehaviorIssue}
+            class:advice-ok={!anyBehaviorIssue && kpi.total > 0}
         >
             <div class="advice-icon-wrap">
                 {#if anyBehaviorIssue}
                     ⚠
-                {:else}
+                {:else if kpi.total > 0}
                     ✓
+                {:else}
+                    i
                 {/if}
             </div>
             <div class="advice-body">
                 <div class="advice-title">
                     {anyBehaviorIssue
                         ? "Roaming has a few issues to investigate"
-                        : "Roaming looks healthy"}
+                        : kpi.total > 0
+                          ? "Roaming looks healthy"
+                          : "No roams seen yet"}
                 </div>
-                <div class="advice-text">{roamingMetrics.roamingAdvice}</div>
+                <div class="advice-text">{advice}</div>
                 <div class="advice-caveat">
-                    Duration resolution is capped by the scan interval
-                    (default 4 s). Lower
+                    A roam happens somewhere between two scans (4 s apart by
+                    default), so durations are upper limits. Lower
                     <code>scan_interval_seconds</code> in Settings for
                     finer-grained timing.
                 </div>

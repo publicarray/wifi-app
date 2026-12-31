@@ -663,11 +663,11 @@
                 findings.push({
                     severity: "warn",
                     code: `W-${pad2(nextW++)}`,
-                    title: "Excessive roaming (more than 10/hr)",
+                    title: "Excessive roaming",
                     description:
                         "The client is changing APs more often than expected. Often caused by overlapping cell coverage or aggressive roaming thresholds.",
                     action:
-                        "Reduce AP transmit power or raise the client min-RSSI threshold.",
+                        "Run the AP power check to see whether APs are too loud or too close together.",
                 });
             }
             if (roamingReport.stickyClient) {
@@ -678,7 +678,7 @@
                     description:
                         "The client is lingering on weak APs instead of roaming. Performance will suffer near the cell edge.",
                     action:
-                        "Lower the min-RSSI threshold on the AP, or enable 802.11k/v BSS Transition Management.",
+                        "Raise the minimum RSSI on the AP, or enable 802.11k/v BSS Transition Management.",
                 });
             }
         }
@@ -1071,7 +1071,7 @@
                   ["BSS Color", escapeHtml(ap.bssColor ?? "—")],
                   ["OBSS PD (Spatial Reuse)", yesNo(ap.obssPD)],
                   ["QoS (WMM)", yesNo(ap.qosSupport)],
-                  ["DTIM interval", escapeHtml(ap.dtim ?? "—")],
+                  ["DTIM interval", escapeHtml(ap.dtim || "—")],
                   ["MIMO streams", ap.mimoStreams ? `${ap.mimoStreams} × ${ap.mimoStreams}` : "—"],
                   ["Max PHY rate", ap.maxPhyRate > 0 ? `${ap.maxPhyRate} Mbps` : "—"],
                   ["BSS load utilization", ap.bssLoadUtilization != null ? `${ap.bssLoadUtilization} %` : "—"],
@@ -1476,7 +1476,7 @@
                     <div class="kpi"><div class="kpi-label">Total roams</div><div class="kpi-value">${totalRoams}</div><div class="kpi-sub">recent history</div></div>
                     <div class="kpi"><div class="kpi-label">Good roams</div><div class="kpi-value ok">${goodRoams}</div><div class="kpi-sub">improved ≥ 6 dBm</div></div>
                     <div class="kpi"><div class="kpi-label">Marginal</div><div class="kpi-value ${badRoams > 0 ? "warn" : ""}">${badRoams}</div><div class="kpi-sub">&lt; 6 dBm gain</div></div>
-                    <div class="kpi"><div class="kpi-label">Avg transition</div><div class="kpi-value ${avgRoamMs != null && avgRoamMs >= 2000 ? "bad" : avgRoamMs != null && avgRoamMs >= 500 ? "warn" : "ok"}">${fmtMs(avgRoamMs)}</div><div class="kpi-sub">${ftUsed ? "FT enabled" : "FT not advertised"}</div></div>
+                    <div class="kpi"><div class="kpi-label">Avg transition (at most)</div><div class="kpi-value ${avgRoamMs && avgRoamMs >= (roamingReport?.slowRoamThresholdMs || Infinity) ? "warn" : ""}">${fmtMs(avgRoamMs)}</div><div class="kpi-sub">${ftUsed ? "FT enabled" : "FT not advertised"}</div></div>
                 </div>
                 <div class="sub-head">Roam timeline</div>
                 ${recentRoams.length === 0
@@ -1492,7 +1492,7 @@
                     </table>`}
                 <div class="sub-head">Behavior</div>
                 <div class="kv-grid">
-                    <div class="kv-row"><span class="k">Excessive roaming</span><span class="v">${roamingReport?.excessiveRoaming ? '<span class="chip warn">Yes</span> — > 10/hr threshold' : '<span class="chip ok">No</span> — below threshold'}</span></div>
+                    <div class="kv-row"><span class="k">Excessive roaming</span><span class="v">${roamingReport?.excessiveRoaming ? '<span class="chip warn">Yes</span>' : '<span class="chip ok">No</span>'}</span></div>
                     <div class="kv-row"><span class="k">Sticky client</span><span class="v">${roamingReport?.stickyClient ? '<span class="chip warn">Yes</span>' : '<span class="chip ok">No</span>'}</span></div>
                     <div class="kv-row"><span class="k">Slow roams (≥ 2 s)</span><span class="v">${slowRoams > 0 ? `<span class="chip warn">${slowRoams}</span>` : '<span class="chip ok">0</span>'}</span></div>
                     <div class="kv-row"><span class="k">802.11r (FT)</span><span class="v">${ftUsed ? '<span class="chip ok">Supported</span>' : '<span class="chip warn">Not advertised</span>'}</span></div>

@@ -609,8 +609,8 @@
             applyRangeBounds(othersChart, now, cutoff);
             connectedChart.data.datasets = [];
             othersChart.data.datasets = [];
-            connectedChart.update();
-            othersChart.update();
+            connectedChart.update("none");
+            othersChart.update("none");
             return;
         }
 
@@ -785,8 +785,10 @@
         applyRangeBounds(othersChart, now, cutoff);
         connectedChart.data.datasets = connectedDatasets;
         othersChart.data.datasets = otherDatasets;
-        connectedChart.update();
-        othersChart.update();
+        // The datasets are rebuilt on every scan, so an animated update would
+        // slide all lines in from the top each time.
+        connectedChart.update("none");
+        othersChart.update("none");
     }
 </script>
 

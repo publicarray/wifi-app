@@ -43,7 +43,7 @@
     let placementRecommendations = [];
     let reportOpen = false;
     let osInfo = "linux";
-    let appVersion = "v0.2.0";
+    let appVersion = "v0.2.1";
 
     const NAV_ANALYZE = [
         { id: "networks", label: "Networks", icon: "networks" },
@@ -433,7 +433,7 @@
                     </div>
                 {:else if activeTab === "stats"}
                     <div class="content-panel stats-panel">
-                        <ClientStatsPanel {clientStats} {networks} {unifiStatus} />
+                        <ClientStatsPanel {osInfo} {clientStats} {networks} {unifiStatus} />
                     </div>
                 {:else if activeTab === "latency"}
                     <div class="content-panel signal-panel">

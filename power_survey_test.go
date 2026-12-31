@@ -282,3 +282,12 @@ func TestPowerSurveyDeviceReadopted(t *testing.T) {
 		t.Errorf("want one radio with 4 samples, got %+v", got)
 	}
 }
+
+func TestPowerSurveyStoppedEarly(t *testing.T) {
+	s := newPowerSurvey("Mine", time.Now())
+	s.record([]AccessPoint{surveyAP("", "a", "5GHz", 36, -36)}, time.Now())
+	s.running = false
+	if r := onlyRadio(t, s, "a"); !strings.HasPrefix(r.Summary, "Stopped with 1 of 20") {
+		t.Errorf("a finished walk says %q", r.Summary)
+	}
+}

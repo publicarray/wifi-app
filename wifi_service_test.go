@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestDetectIssues(t *testing.T) {
 	cases := []struct {
@@ -32,7 +36,7 @@ func TestDetectIssues(t *testing.T) {
 }
 
 func TestStickyClient(t *testing.T) {
-	ws := &WiFiService{
+	ws := &WiFiService{config: newLiveConfig(DefaultConfig()),
 		clientStats: ClientStats{Connected: true, SSID: "Mine", BSSID: "a", Signal: -82},
 		networks: []Network{{SSID: "Mine", AccessPoints: []AccessPoint{
 			{BSSID: "a", Signal: -82}, {BSSID: "b", Signal: -55},
@@ -82,5 +86,63 @@ func TestClientStatsImproveOnFirstRate(t *testing.T) {
 	}
 	if s := ws.clientStats; s.WiFiStandard != "WiFi 6 (802.11ax)" || s.ChannelWidth != 80 || s.MIMOConfig != "2x2" {
 		t.Errorf("got %q, %d MHz, %q", s.WiFiStandard, s.ChannelWidth, s.MIMOConfig)
+	}
+	// The AP narrows its channel.
+	ws.updateClientStatsLocked("wlan0", map[string]string{"connected": "true", "bssid": "a", "signal": "-50"},
+		nil, map[string]string{"tx_bitrate_info": "40MHz HE-MCS 11 HE-NSS 2"}, nil, "", "")
+	if s := ws.clientStats; s.ChannelWidth != 40 {
+		t.Errorf("width stuck at %d after the AP went to 40 MHz", s.ChannelWidth)
+	}
+}
+
+func TestClientStatsClearedOnDisconnect(t *testing.T) {
+	ws := &WiFiService{config: newLiveConfig(DefaultConfig())}
+	update := func(connected, bssid string) *RoamingEvent {
+		return ws.updateClientStatsLocked("wlan0", map[string]string{"connected": connected, "ssid": "Mine", "bssid": bssid, "signal": "-50"},
+			nil, map[string]string{}, nil, "10.0.0.1", "10.0.0.2")
+	}
+	update("true", "a")
+	update("false", "")
+	if s := ws.clientStats; s.Connected || s.SSID != "" || s.BSSID != "" || s.LocalIP != "" || s.Interface != "wlan0" {
+		t.Errorf("details of the lost connection remain: %+v", s)
+	}
+	if update("true", "b") == nil {
+		t.Error("reconnecting to another AP must still count as a roam")
+	}
+}
+
+func TestExportCSVUnknownNoise(t *testing.T) {
+	out, err := (&App{}).exportToCSV([]Network{{AccessPoints: []AccessPoint{
+		{SSID: "x", BSSID: "a", Signal: -40}, {SSID: "x", BSSID: "b", Signal: -40, Noise: -95, SNR: 55}}}})
+	if err != nil || !strings.Contains(out, "x,a,,-40,0,,,") || !strings.Contains(out, "x,b,,-40,0,-95,55,") {
+		t.Errorf("err %v, got:\n%s", err, out)
+	}
+}
+
+func TestSlowRoamsNeedMoreThanAScanInterval(t *testing.T) {
+	ws := &WiFiService{config: newLiveConfig(DefaultConfig())}
+	for _, ms := range []int64{4000, 4900, 9000} { // instant roams measure as one 4 s scan
+		ws.roamingHistory = append(ws.roamingHistory, RoamingEvent{Timestamp: time.Now(), DurationMs: ms})
+	}
+	if r := ws.AnalyzeRoamingQuality(); r.SlowRoamCount != 1 || r.SlowRoamThresholdMs != 6000 {
+		t.Errorf("got %d slow roams at %d ms, want 1 at 6000", r.SlowRoamCount, r.SlowRoamThresholdMs)
+	}
+}
+
+func TestBusyChannelAdviceUsesAverage(t *testing.T) {
+	ws := &WiFiService{config: newLiveConfig(DefaultConfig()), clientStats: ClientStats{Connected: true, SSID: "Mine"}}
+	feed := func(n, busy int) []string {
+		ap := AccessPoint{SSID: "Mine", BSSID: "a", Band: "5GHz", Channel: 149, Signal: -40, BSSLoadUtilization: intPtr(busy)}
+		for range n {
+			ws.recordAPSignalHistoryLocked([]AccessPoint{ap}, time.Now())
+		}
+		ws.networks = []Network{{SSID: "Mine", BestSignal: -40, AccessPoints: []AccessPoint{ap}}}
+		return ws.GetAPPlacementRecommendations()
+	}
+	if got := append(feed(20, 16), feed(1, 78)...); len(got) != 0 {
+		t.Errorf("one busy moment must not cause advice: %q", got)
+	}
+	if got := feed(15, 78); len(got) != 1 {
+		t.Errorf("a channel that stays busy needs advice, got %q", got)
 	}
 }

@@ -46,6 +46,8 @@
         }
     }
 
+    const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
     $: radios = status?.radios || [];
 </script>
 
@@ -55,9 +57,9 @@
             <div class="title">AP power check</div>
             <div class="sub">
                 {#if status?.running}
-                    Walk slowly through everywhere that needs WiFi · {status.ssid} · {status.scans} scans
+                    Walk slowly through everywhere that needs WiFi · {status.ssid} · {count(status.scans, "scan")}
                 {:else if radios.length > 0}
-                    Last walk · {status.ssid} · {status.scans} scans
+                    Last walk · {status.ssid} · {count(status.scans, "scan")}
                 {:else}
                     Finds access points that are too loud or too quiet
                 {/if}
@@ -105,10 +107,10 @@
                         <span title="Most network broadcasts heard at once on this channel, neighbours included. Each one uses airtime.">
                             {r.broadcasts} network{r.broadcasts === 1 ? "" : "s"} on channel
                         </span>
-                        <span>{r.samples} samples</span>
+                        <span>{count(r.samples, "sample")}</span>
                     </div>
                 </div>
-                <span class="verdict {v.tone}">{v.label}</span>
+                <span class="verdict {v.tone}">{r.verdict === "collecting" && !status.running ? "Not enough data" : v.label}</span>
             </div>
         {/each}
         <div class="note">

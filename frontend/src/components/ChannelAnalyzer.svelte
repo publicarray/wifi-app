@@ -70,6 +70,8 @@
         "2.4GHz": [],
     };
 
+    const CONTENTION_DBM = -82;
+
     // Map (primary channel, bandwidth) → actual center channel per 802.11.
     // Without secondary-channel offset info from the scanner we infer center
     // from the standard primary→group mappings.
@@ -281,7 +283,11 @@
         for (const ap of radios) {
             const w = ap.channelWidth || bandDef.widthDefault;
             const x = xForChannel(actualCenterChannel(ap.channel, w, spectrumBand));
-            let y = spectrumYForSignal(ap.signal) - 6;
+            // Signals below the scale would land on the channel numbers.
+            let y = Math.min(
+                spectrumYForSignal(ap.signal),
+                spectrumYForSignal(SPECTRUM_Y_MIN) - 2,
+            ) - 6;
             const near = placed
                 .filter((p) => Math.abs(p.x - x) < LABEL_W)
                 .sort((a, b) => b.y - a.y);
@@ -346,13 +352,16 @@
         groupRadios(apsOnSelected, connectedBSSID),
         groupRadios(apsOverlapSelected, connectedBSSID),
         connectedAP,
-        measuredAirtime(apsOnSelected),
+        measuredAirtime(apsOnSelected, connectedBSSID),
     );
 
-    // Channel busy time as measured, never estimated: by the strongest AP that
-    // publishes it in its beacon, or else by our own WiFi card.
-    function measuredAirtime(aps) {
-        const byStrength = [...aps].sort((a, b) => b.signal - a.signal);
+    // Channel busy time as measured, never estimated: by the connected AP, or
+    // else the strongest one that publishes it, or else our own WiFi card.
+    function measuredAirtime(aps, connectedBSSID) {
+        const mine = (a) => (a.bssid || "").toLowerCase() === connectedBSSID;
+        const byStrength = [...aps].sort(
+            (a, b) => mine(b) - mine(a) || b.signal - a.signal,
+        );
         const reporting = byStrength.find((a) => a.bssLoadUtilization != null);
         if (reporting)
             return {
@@ -384,12 +393,19 @@
         const isConnected =
             connected && apBand(connected) === band && connected.channel === ch;
 
-        const effectiveCrowd = totalAps + overlap.length * 0.5;
+        // WiFi only waits for signals it can decode (about -82 dBm and up), so
+        // fainter APs don't take airtime here.
+        const audible = (a) => a.signal >= CONTENTION_DBM;
+        const effectiveCrowd =
+            aps.filter(audible).length + overlap.filter(audible).length * 0.5;
+        const faint = totalAps + overlap.length > 0;
         let quality, qualityTone, qualityExplain;
         if (effectiveCrowd === 0) {
             quality = "Excellent";
             qualityTone = "ok";
-            qualityExplain = "Channel is empty. Ideal for a new network.";
+            qualityExplain = faint
+                ? "Only faint APs here, too weak to get in the way."
+                : "Channel is empty. Ideal for a new network.";
         } else if (effectiveCrowd <= 1.5) {
             quality = "Good";
             qualityTone = "ok";
@@ -428,7 +444,6 @@
             ch,
             band,
             centerFreq: def.freqOf(ch).toFixed(3),
-            widthDefault: def.widthDefault,
             totalAps,
             overlapCount: overlap.length,
             strongest,
@@ -639,7 +654,10 @@
                             spectrumBand,
                         )}
                         {@const cx = spectrumXForChannel(centerCh)}
-                        {@const cy = spectrumYForSignal(ap.signal)}
+                        {@const cy = Math.min(
+                            spectrumYForSignal(ap.signal),
+                            baseY - 2,
+                        )}
                         {@const wPx = spectrumWidthPx(apW)}
                         {@const primaryX = spectrumXForChannel(ap.channel)}
                         {@const isConn =
@@ -789,8 +807,7 @@
                                 {/if}
                             </div>
                             <div class="ch-sub">
-                                {detail.band} · {detail.centerFreq} GHz · {detail.widthDefault}
-                                MHz default
+                                {detail.band} · {detail.centerFreq} GHz
                             </div>
                         </div>
                     </div>

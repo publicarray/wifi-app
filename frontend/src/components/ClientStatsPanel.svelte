@@ -4,6 +4,11 @@
     export let clientStats = null;
     export let networks = [];
     export let unifiStatus = null;
+    export let osInfo = "linux";
+
+    // Only Linux reports when the connection began. Elsewhere the app counts
+    // from the moment it first saw it.
+    $: countsFromAssociation = osInfo === "linux";
 
     import { isNumber, formatBytes, formatCount, signalTone } from "../utils.js";
 
@@ -212,7 +217,7 @@
                     <div class="panel-spacer"></div>
                     {#if isNumber(clientStats.connectedTime)}
                         <span class="chip ok"
-                            >Up {formatDuration(clientStats.connectedTime)}</span
+                            >{countsFromAssociation ? "Up" : "Seen for"} {formatDuration(clientStats.connectedTime)}</span
                         >
                     {/if}
                 </div>
@@ -557,7 +562,9 @@
             <div class="panel">
                 <div class="panel-header">
                     <div class="panel-title">Traffic</div>
-                    <div class="panel-sub">Cumulative since associate</div>
+                    <div class="panel-sub">{countsFromAssociation
+                            ? "Since this connection began"
+                            : "Since the app first saw this connection"}</div>
                 </div>
                 <div class="panel-body">
                     <div class="stat-grid">
