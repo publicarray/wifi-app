@@ -241,6 +241,9 @@
                                 <span class="band band-{bandLabel(r.band)}">{bandLabel(r.band)}G</span>
                                 <span class="r-detail mono">ch {r.channel || "?"}{#if r.widthMhz}/{r.widthMhz}<span class="unit">MHz</span>{/if}</span>
                                 {#if r.standard}<span class="r-std">{stdLabel(r.standard)}</span>{/if}
+                                {#if r.txPowerMode}
+                                    <span class="r-std" title="Transmit power setting on the controller">power {r.txPowerMode.toLowerCase()}</span>
+                                {/if}
                                 {#if r.txRetriesPct != null}
                                     <span class="r-retry {retryClass(r.txRetriesPct)}" title="TX retry rate — high values indicate congestion or weak clients">
                                         {r.txRetriesPct.toFixed(1)}% retry

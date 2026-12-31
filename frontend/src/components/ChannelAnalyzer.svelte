@@ -346,9 +346,29 @@
         groupRadios(apsOnSelected, connectedBSSID),
         groupRadios(apsOverlapSelected, connectedBSSID),
         connectedAP,
+        measuredAirtime(apsOnSelected),
     );
 
-    function computeDetail(ch, band, def, aps, overlap, connected) {
+    // Channel busy time as measured, never estimated: by the strongest AP that
+    // publishes it in its beacon, or else by our own WiFi card.
+    function measuredAirtime(aps) {
+        const byStrength = [...aps].sort((a, b) => b.signal - a.signal);
+        const reporting = byStrength.find((a) => a.bssLoadUtilization != null);
+        if (reporting)
+            return {
+                percent: reporting.bssLoadUtilization,
+                source: `Measured by ${reporting.unifiName || reporting.ssid || reporting.bssid}`,
+            };
+        const surveyed = byStrength.find((a) => a.surveyUtilization > 0);
+        if (surveyed)
+            return {
+                percent: surveyed.surveyUtilization,
+                source: "Measured by this device's WiFi card",
+            };
+        return null;
+    }
+
+    function computeDetail(ch, band, def, aps, overlap, connected, airtime) {
         if (ch == null || !def) return null;
         const totalAps = aps.length;
         const isDfs = def.dfs.includes(ch);
@@ -387,14 +407,6 @@
                 "High contention. Consider moving to a quieter channel.";
         }
 
-        const utilization = Math.min(
-            95,
-            Math.round(
-                effectiveCrowd * 22 +
-                    (strongest != null ? (strongest + 90) / 2 : 0),
-            ),
-        );
-
         let advice;
         if (qualityTone === "ok") {
             advice = isConnected
@@ -427,7 +439,7 @@
             quality,
             qualityTone,
             qualityExplain,
-            utilization,
+            airtime,
             advice,
         };
     }
@@ -804,19 +816,30 @@
                             {detail.qualityExplain}
                         </div>
                         <div class="util-row">
-                            <span class="util-caption">Estimated airtime</span>
-                            <span
-                                class="util-value mono"
-                                style="color: {utilColor(detail.utilization)}"
-                                >{detail.utilization}%</span
-                            >
+                            <span class="util-caption">Channel busy</span>
+                            {#if detail.airtime}
+                                <span
+                                    class="util-value mono"
+                                    style="color: {utilColor(detail.airtime.percent)}"
+                                    >{detail.airtime.percent}%</span
+                                >
+                            {:else}
+                                <span class="util-value mono">—</span>
+                            {/if}
                         </div>
-                        <div class="util-track">
-                            <span
-                                style="width: {detail.utilization}%; background: {utilColor(
-                                    detail.utilization,
-                                )};"
-                            ></span>
+                        {#if detail.airtime}
+                            <div class="util-track">
+                                <span
+                                    style="width: {detail.airtime.percent}%; background: {utilColor(
+                                        detail.airtime.percent,
+                                    )};"
+                                ></span>
+                            </div>
+                        {/if}
+                        <div class="util-source">
+                            {detail.airtime
+                                ? detail.airtime.source
+                                : "No access point here reports it"}
                         </div>
                     </div>
 
@@ -1308,6 +1331,12 @@
         background: var(--bg-4, var(--panel-strong));
         border-radius: 3px;
         overflow: hidden;
+    }
+
+    .util-source {
+        margin-top: 6px;
+        font-size: 10.5px;
+        color: var(--fg-3);
     }
 
     .util-track span {

@@ -553,10 +553,11 @@ func radiosFromDetail(radios []uniFiRadio) []UniFiRadioInfo {
 	out := make([]UniFiRadioInfo, 0, len(radios))
 	for _, r := range radios {
 		out = append(out, UniFiRadioInfo{
-			Band:     r.FrequencyGHz,
-			Channel:  r.Channel,
-			WidthMHz: r.ChannelWidthMHz,
-			Standard: r.WLANStandard,
+			Band:        r.FrequencyGHz,
+			Channel:     r.Channel,
+			WidthMHz:    r.ChannelWidthMHz,
+			Standard:    r.WLANStandard,
+			TxPowerMode: r.TxPowerMode,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Band < out[j].Band })
@@ -696,6 +697,11 @@ func (p *UniFiPoller) EnrichAccessPoints(aps []AccessPoint) {
 		aps[i].UniFiState = d.State
 		aps[i].UniFiClientCount = d.ClientCount
 		aps[i].UniFiDeviceID = d.ID
+		for _, r := range d.Radios {
+			if aps[i].Band == strconv.FormatFloat(r.Band, 'f', -1, 64)+"GHz" {
+				aps[i].UniFiPowerMode = r.TxPowerMode
+			}
+		}
 		if aps[i].SSID == "" {
 			for _, w := range hiddenWLANs {
 				if wlanCouldBe(w, d.ID, &aps[i]) {

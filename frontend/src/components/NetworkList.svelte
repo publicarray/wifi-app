@@ -1200,25 +1200,6 @@ Signal quality metric more important than absolute signal.
                                                             </span>
                                                         </div>
                                                 {/if}
-                                                {#if ap.estimatedRange}
-                                                    <div
-                                                            class="capability-item"
-                                                        >
-                                                            <span
-                                                                class="capability-label"
-                                                                title="Estimated Range - Free-space estimate. Walls/obstacles reduce actual range"
-                                                            >
-                                                                Estimated Range
-                                                            </span>
-                                                            <span
-                                                                class="value-pill value-neutral"
-                                                            >
-                                                                {Math.round(
-                                                                    ap.estimatedRange,
-                                                                )} m
-                                                            </span>
-                                                        </div>
-                                                {/if}
                                                 <div
                                                         class="capability-item"
                                                     >

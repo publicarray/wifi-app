@@ -8,6 +8,7 @@
     export let networks = [];
 
     import { ResolveUniFiAPNames } from "../../wailsjs/go/main/App.js";
+    import PowerCheck from "./PowerCheck.svelte";
 
     // Recent roaming events live on clientStats.roamingHistory — the backend
     // populates it via cloneClientStatsLocked on every tick, so we just need
@@ -167,7 +168,7 @@
             label: "Ping-pong between APs",
             tone: pingPongDetected ? "warn" : "ok",
             detail: pingPongDetected
-                ? "A→B→A oscillation observed within 90 s — consider raising the roam threshold or AP transmit power."
+                ? "A→B→A oscillation observed within 90 s — the APs may overlap too much, or both be weak there. The AP power check shows which."
                 : "No oscillation detected in recent history.",
         });
         rows.push({
@@ -202,6 +203,8 @@
 </script>
 
 <div class="roaming-analysis-container">
+    <PowerCheck />
+
     {#if !roamingMetrics}
         <div class="no-data">
             <span class="no-data-icon">📊</span>
@@ -444,8 +447,8 @@
             <h3>AP Placement Recommendations</h3>
             <div class="no-recommendations">
                 <span class="no-rec-icon">✓</span>
-                <p>No recommendations at this time</p>
-                <p class="hint">Your current AP placement appears optimal</p>
+                <p>Nothing to fix from this spot</p>
+                <p class="hint">Based on the connected network only. The AP power check above covers other places.</p>
             </div>
         </div>
     {/if}

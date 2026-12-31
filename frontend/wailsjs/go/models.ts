@@ -99,7 +99,6 @@ export namespace main {
 	    twtSupport: boolean;
 	    neighborReport: boolean;
 	    mimoStreams: number;
-	    estimatedRange: number;
 	    snr: number;
 	    surveyUtilization: number;
 	    surveyBusyMs: number;
@@ -126,6 +125,7 @@ export namespace main {
 	    unifiState?: string;
 	    unifiClientCount?: number;
 	    unifiDeviceId?: string;
+	    unifiPowerMode?: string;
 	    unifiHiddenSsid?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -162,7 +162,6 @@ export namespace main {
 	        this.twtSupport = source["twtSupport"];
 	        this.neighborReport = source["neighborReport"];
 	        this.mimoStreams = source["mimoStreams"];
-	        this.estimatedRange = source["estimatedRange"];
 	        this.snr = source["snr"];
 	        this.surveyUtilization = source["surveyUtilization"];
 	        this.surveyBusyMs = source["surveyBusyMs"];
@@ -189,6 +188,7 @@ export namespace main {
 	        this.unifiState = source["unifiState"];
 	        this.unifiClientCount = source["unifiClientCount"];
 	        this.unifiDeviceId = source["unifiDeviceId"];
+	        this.unifiPowerMode = source["unifiPowerMode"];
 	        this.unifiHiddenSsid = source["unifiHiddenSsid"];
 	    }
 	
@@ -606,11 +606,95 @@ export namespace main {
 	        this.connectedAt = source["connectedAt"];
 	    }
 	}
+	export class PowerRadioReport {
+	    name?: string;
+	    bssid: string;
+	    band: string;
+	    channel: number;
+	    txPower: number;
+	    powerMode?: string;
+	    samples: number;
+	    strongest: number;
+	    weakest: number;
+	    missedScans: number;
+	    busyPct?: number;
+	    broadcasts: number;
+	    verdict: string;
+	    reduceDb: number;
+	    summary: string;
+	    reasons: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PowerRadioReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.bssid = source["bssid"];
+	        this.band = source["band"];
+	        this.channel = source["channel"];
+	        this.txPower = source["txPower"];
+	        this.powerMode = source["powerMode"];
+	        this.samples = source["samples"];
+	        this.strongest = source["strongest"];
+	        this.weakest = source["weakest"];
+	        this.missedScans = source["missedScans"];
+	        this.busyPct = source["busyPct"];
+	        this.broadcasts = source["broadcasts"];
+	        this.verdict = source["verdict"];
+	        this.reduceDb = source["reduceDb"];
+	        this.summary = source["summary"];
+	        this.reasons = source["reasons"];
+	    }
+	}
+	export class PowerSurveyStatus {
+	    running: boolean;
+	    ssid: string;
+	    // Go type: time
+	    startedAt: any;
+	    scans: number;
+	    targetDbm: number;
+	    radios: PowerRadioReport[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PowerSurveyStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.ssid = source["ssid"];
+	        this.startedAt = this.convertValues(source["startedAt"], null);
+	        this.scans = source["scans"];
+	        this.targetDbm = source["targetDbm"];
+	        this.radios = this.convertValues(source["radios"], PowerRadioReport);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class UniFiRadioInfo {
 	    band: number;
 	    channel?: number;
 	    widthMhz?: number;
 	    standard?: string;
+	    txPowerMode?: string;
 	    txRetriesPct?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -623,6 +707,7 @@ export namespace main {
 	        this.channel = source["channel"];
 	        this.widthMhz = source["widthMhz"];
 	        this.standard = source["standard"];
+	        this.txPowerMode = source["txPowerMode"];
 	        this.txRetriesPct = source["txRetriesPct"];
 	    }
 	}

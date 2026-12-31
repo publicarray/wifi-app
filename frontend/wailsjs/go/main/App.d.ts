@@ -22,6 +22,8 @@ export function GetLatency():Promise<Array<main.LatencyTargetSummary>>;
 
 export function GetNetworks():Promise<Array<main.Network>>;
 
+export function GetPowerSurvey():Promise<main.PowerSurveyStatus>;
+
 export function GetRoamingAnalysis():Promise<main.RoamingQualityReport>;
 
 export function GetUniFiStatus():Promise<main.UniFiStatus>;
@@ -34,6 +36,10 @@ export function SaveConfig(arg1:main.Config):Promise<void>;
 
 export function SaveReport(arg1:string,arg2:string):Promise<string>;
 
+export function StartPowerSurvey():Promise<main.PowerSurveyStatus>;
+
 export function StartScanning(arg1:string):Promise<void>;
+
+export function StopPowerSurvey():Promise<main.PowerSurveyStatus>;
 
 export function StopScanning():Promise<void>;

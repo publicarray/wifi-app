@@ -62,6 +62,7 @@ type uniFiRadio struct {
 	ChannelWidthMHz int     `json:"channelWidthMHz"`
 	FrequencyGHz    float64 `json:"frequencyGHz"`
 	WLANStandard    string  `json:"wlanStandard"`
+	TxPowerMode     string  `json:"txPowerMode"`
 }
 
 // uniFiPort is one physical port from the device-detail interfaces block. The

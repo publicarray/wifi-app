@@ -34,7 +34,6 @@ type AccessPoint struct {
 	TWTSupport         bool    `json:"twtSupport"`         // Target Wake Time support (WiFi 6)
 	NeighborReport     bool    `json:"neighborReport"`     // 802.11k Neighbor Report support
 	MIMOStreams        int     `json:"mimoStreams"`        // Number of MIMO spatial streams (1-4)
-	EstimatedRange     float64 `json:"estimatedRange"`     // Estimated range in meters based on TX power and signal
 	SNR                int     `json:"snr"`                // Signal-to-noise ratio
 	SurveyUtilization  int     `json:"surveyUtilization"`  // Channel busy percentage from survey info
 	SurveyBusyMs       int     `json:"surveyBusyMs"`       // Channel busy time in ms
@@ -69,6 +68,7 @@ type AccessPoint struct {
 	UniFiIP          string `json:"unifiIp,omitempty"`          // device management IP
 	UniFiState       string `json:"unifiState,omitempty"`       // ONLINE / OFFLINE / ...
 	UniFiClientCount *int   `json:"unifiClientCount,omitempty"` // wireless clients on this device; nil when unknown
+	UniFiPowerMode   string `json:"unifiPowerMode,omitempty"`   // controller's TX power setting for this radio (AUTO, LOW, HIGH, ...)
 	UniFiDeviceID    string `json:"unifiDeviceId,omitempty"`    // controller device id (joins to UniFiStatus.Devices)
 	UniFiHiddenSSID  string `json:"unifiHiddenSsid,omitempty"`  // likely name of a hidden SSID (inferred from controller config, not observed)
 }
@@ -297,6 +297,7 @@ type UniFiRadioInfo struct {
 	Channel      int      `json:"channel,omitempty"`      // controller-configured channel
 	WidthMHz     int      `json:"widthMhz,omitempty"`     // channel width
 	Standard     string   `json:"standard,omitempty"`     // 802.11ax / be / ...
+	TxPowerMode  string   `json:"txPowerMode,omitempty"`  // AUTO / LOW / MEDIUM / HIGH / CUSTOM / DISABLED
 	TxRetriesPct *float64 `json:"txRetriesPct,omitempty"` // live TX retry rate; nil when absent
 }
 
@@ -345,4 +346,34 @@ type UniFiStatus struct {
 	WirelessClients    *int              `json:"wirelessClients,omitempty"` // nil when the client list is unavailable
 	WiredClients       *int              `json:"wiredClients,omitempty"`    // nil when the client list is unavailable
 	LastUpdated        time.Time         `json:"lastUpdated"`
+}
+
+// PowerRadioReport is one own radio's result in the AP power check.
+type PowerRadioReport struct {
+	Name        string   `json:"name,omitempty"` // controller device name, when matched
+	BSSID       string   `json:"bssid"`
+	Band        string   `json:"band"`
+	Channel     int      `json:"channel"`
+	TxPower     int      `json:"txPower"`             // dBm as advertised by the AP; 0 when it doesn't
+	PowerMode   string   `json:"powerMode,omitempty"` // controller setting, when matched
+	Samples     int      `json:"samples"`             // scans where this radio was the best in its band
+	Strongest   int      `json:"strongest"`
+	Weakest     int      `json:"weakest"`     // second-weakest sample
+	MissedScans int      `json:"missedScans"` // scans in which the whole band had dropped out
+	BusyPct     *int     `json:"busyPct,omitempty"` // average channel utilisation the AP reported; nil when it doesn't
+	Broadcasts  int      `json:"broadcasts"`        // most BSSIDs audible on its channel at once, neighbours included
+	Verdict     string   `json:"verdict"`     // see power_survey.go
+	ReduceDb    int      `json:"reduceDb"`
+	Summary     string   `json:"summary"`
+	Reasons     []string `json:"reasons"` // measured problems that less power would help with
+}
+
+// PowerSurveyStatus is the state of the AP power check.
+type PowerSurveyStatus struct {
+	Running   bool               `json:"running"`
+	SSID      string             `json:"ssid"`
+	StartedAt time.Time          `json:"startedAt"`
+	Scans     int                `json:"scans"`
+	TargetDbm int                `json:"targetDbm"`
+	Radios    []PowerRadioReport `json:"radios"`
 }

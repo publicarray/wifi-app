@@ -42,6 +42,10 @@ export function GetNetworks() {
   return window['go']['main']['App']['GetNetworks']();
 }
 
+export function GetPowerSurvey() {
+  return window['go']['main']['App']['GetPowerSurvey']();
+}
+
 export function GetRoamingAnalysis() {
   return window['go']['main']['App']['GetRoamingAnalysis']();
 }
@@ -66,8 +70,16 @@ export function SaveReport(arg1, arg2) {
   return window['go']['main']['App']['SaveReport'](arg1, arg2);
 }
 
+export function StartPowerSurvey() {
+  return window['go']['main']['App']['StartPowerSurvey']();
+}
+
 export function StartScanning(arg1) {
   return window['go']['main']['App']['StartScanning'](arg1);
+}
+
+export function StopPowerSurvey() {
+  return window['go']['main']['App']['StopPowerSurvey']();
 }
 
 export function StopScanning() {

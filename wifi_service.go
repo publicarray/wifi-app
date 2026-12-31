@@ -72,6 +72,7 @@ type WiFiService struct {
 	channelInfo    []ChannelInfo
 	clientStats    ClientStats
 	lastScanResult *ScanResult
+	powerSurvey    *powerSurvey // AP power check; nil until first started
 
 	// Signal history tracking
 	signalHistory  []SignalDataPoint
@@ -353,10 +354,18 @@ func (ws *WiFiService) performScan(ctx context.Context, iface string) {
 	ws.networks = result.Networks
 	ws.channelInfo = result.Channels
 	ws.recordAPSignalHistoryLocked(aps, result.Timestamp)
+	surveying := ws.powerSurvey != nil && ws.powerSurvey.running
+	if surveying {
+		ws.powerSurvey.record(aps, time.Now())
+	}
 	roamingEvent := ws.updateClientStatsLocked(iface, linkInfo, linkErr, stationStats, stationErr, gateway, localIP)
 	networksSnapshot := ws.networks
 	channelsSnapshot := ws.channelInfo
 	clientSnapshot := ws.cloneClientStatsLocked()
+	if surveying && roamingEvent != nil {
+		ws.powerSurvey.recordRoam(*roamingEvent)
+	}
+	powerSnapshot := ws.powerSurvey.status()
 	ws.mu.Unlock()
 
 	if roamingEvent != nil {
@@ -365,6 +374,9 @@ func (ws *WiFiService) performScan(ctx context.Context, iface string) {
 	runtime.EventsEmit(ws.ctx, "networks:updated", networksSnapshot)
 	runtime.EventsEmit(ws.ctx, "channels:updated", channelsSnapshot)
 	runtime.EventsEmit(ws.ctx, "client:updated", clientSnapshot)
+	if surveying {
+		runtime.EventsEmit(ws.ctx, "power:updated", powerSnapshot)
+	}
 }
 
 // scanWithBackoff retries a failing scan with short exponential backoff so a
@@ -1012,63 +1024,40 @@ func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 	}
 }
 
-// GetAPPlacementRecommendations provides recommendations for AP placement
+// GetAPPlacementRecommendations provides recommendations for the connected
+// network. Neighbours' networks are not the user's to fix.
 func (ws *WiFiService) GetAPPlacementRecommendations() []string {
 	ws.mu.RLock()
 	defer ws.mu.RUnlock()
 
-	var recommendations []string
-
-	// Check channel congestion
-	for _, channel := range ws.channelInfo {
-		if channel.CongestionLevel == "high" {
-			recommendations = append(recommendations,
-				fmt.Sprintf("Consider switching from channel %d to a less congested channel",
-					channel.Channel))
-		}
+	recommendations := []string{}
+	if !ws.clientStats.Connected || ws.clientStats.SSID == "" {
+		return recommendations
 	}
-
-	// Check network coverage
 	for _, network := range ws.networks {
-		if network.BestSignal < -70 && len(network.AccessPoints) == 1 {
+		if network.SSID != ws.clientStats.SSID {
+			continue
+		}
+		if network.BestSignal < -70 {
 			recommendations = append(recommendations,
-				fmt.Sprintf("Network '%s' has weak signal coverage. Consider adding additional access points",
-					network.SSID))
+				fmt.Sprintf("'%s' is weak here (%d dBm). If this spot needs WiFi, move an access point closer or add one",
+					network.SSID, network.BestSignal))
+		}
+		flagged := map[int]bool{}
+		for _, ap := range network.AccessPoints {
+			if ap.Band == "2.4GHz" && ap.Channel != 1 && ap.Channel != 6 && ap.Channel != 11 && !flagged[ap.Channel] {
+				flagged[ap.Channel] = true
+				recommendations = append(recommendations,
+					fmt.Sprintf("'%s' uses 2.4 GHz channel %d, which overlaps its neighbours. Use 1, 6 or 11", network.SSID, ap.Channel))
+			}
+			if ap.BSSLoadUtilization != nil && *ap.BSSLoadUtilization >= 60 {
+				recommendations = append(recommendations,
+					fmt.Sprintf("Channel %d is %d%% busy according to the access point %s. Consider a quieter channel",
+						ap.Channel, *ap.BSSLoadUtilization, ap.BSSID))
+			}
 		}
 	}
-
-	// Check for overlapping channels
-	if ws.hasOverlappingChannels() {
-		recommendations = append(recommendations,
-			"Detected overlapping 2.4GHz channels. Use channels 1, 6, or 11 for optimal performance")
-	}
-
-	// General recommendations
-	if len(recommendations) == 0 {
-		recommendations = append(recommendations,
-			"No immediate issues detected. Current configuration appears optimal")
-	}
-
 	return recommendations
-}
-
-// hasOverlappingChannels checks for overlapping 2.4GHz channels
-func (ws *WiFiService) hasOverlappingChannels() bool {
-	channels := make(map[int]bool)
-	for _, channel := range ws.channelInfo {
-		if channel.Channel > 0 && channel.Channel <= 14 {
-			channels[channel.Channel] = true
-		}
-	}
-
-	// Check if we're using non-standard channels (1, 6, 11 are standard)
-	for ch := range channels {
-		if ch != 1 && ch != 6 && ch != 11 {
-			return true
-		}
-	}
-
-	return false
 }
 
 // Helper functions

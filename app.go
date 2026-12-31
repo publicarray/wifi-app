@@ -98,6 +98,20 @@ func (a *App) SaveConfig(cfg Config) error {
 	return a.wifiService.UpdateConfig(cfg)
 }
 
+// StartPowerSurvey starts the AP power check walk; progress arrives as
+// `power:updated` events, one per scan.
+func (a *App) StartPowerSurvey() (PowerSurveyStatus, error) {
+	return a.wifiService.StartPowerSurvey()
+}
+
+func (a *App) StopPowerSurvey() PowerSurveyStatus {
+	return a.wifiService.StopPowerSurvey()
+}
+
+func (a *App) GetPowerSurvey() PowerSurveyStatus {
+	return a.wifiService.GetPowerSurvey()
+}
+
 func (a *App) GetAPPlacementRecommendations() []string {
 	return a.wifiService.GetAPPlacementRecommendations()
 }
