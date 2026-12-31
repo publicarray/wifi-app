@@ -110,6 +110,12 @@
                     : interfaces[0];
         }
 
+        // Registered before hydration: the poller only emits every 30 s, so an
+        // event missed in between would leave a stale status on screen.
+        EventsOn("unifi:updated", (data) => {
+            unifiStatus = data;
+        });
+
         try {
             const [n, c, ch, alreadyScanning, apHist, unifi] = await Promise.all([
                 GetNetworks(),
@@ -122,7 +128,7 @@
             if (n) networks = n;
             if (c) clientStats = c;
             if (ch) channelAnalysis = ch;
-            if (unifi) unifiStatus = unifi;
+            if (unifi && !unifiStatus) unifiStatus = unifi;
             scanning = !!alreadyScanning;
             // Hydrate the in-memory per-AP signal store from the backend's
             // persistent history so the Signal tab is non-empty on the
@@ -154,10 +160,6 @@
 
         EventsOn("channels:updated", (data) => {
             channelAnalysis = data || [];
-        });
-
-        EventsOn("unifi:updated", (data) => {
-            unifiStatus = data;
         });
 
         EventsOn("scan:error", (error) => {

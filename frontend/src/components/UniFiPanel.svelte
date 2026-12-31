@@ -37,7 +37,7 @@
             {/if}
             {#if unifiStatus.connected}
                 <span class="meta">
-                    {unifiStatus.wirelessClients} wireless · {unifiStatus.wiredClients} wired clients
+                    {unifiStatus.wirelessClients ?? "—"} wireless · {unifiStatus.wiredClients ?? "—"} wired clients
                 </span>
             {/if}
             {#if lastUpdatedLabel(unifiStatus.lastUpdated)}
@@ -74,7 +74,7 @@
                                     <span class="flag update" title="Controller reports a newer firmware">update</span>
                                 {/if}
                             </td>
-                            <td>{d.clientCount}</td>
+                            <td>{d.clientCount ?? "—"}</td>
                         </tr>
                     {/each}
                 </tbody>

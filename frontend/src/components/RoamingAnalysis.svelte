@@ -33,10 +33,11 @@
         if (missing.length === 0) return;
         try {
             const resolved = (await ResolveUniFiAPNames(missing)) || {};
-            // Cache negatives too so we don't re-ask every render.
-            const next = { ...apNames };
-            for (const b of missing) next[b] = resolved[b] || "";
-            apNames = next;
+            // Only cache hits: a miss may just mean the controller hasn't
+            // been polled yet. Re-asking per scan tick is an in-memory lookup.
+            if (Object.keys(resolved).length > 0) {
+                apNames = { ...apNames, ...resolved };
+            }
         } catch {
             // Binding unavailable — leave raw BSSIDs.
         }

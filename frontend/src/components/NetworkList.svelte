@@ -446,11 +446,12 @@
     }
 
     // Label for the SSID cell. Hidden networks get the controller-configured
-    // WLAN name when the UniFi integration resolved one unambiguously.
+    // WLAN name when exactly one fits. That is inferred from the controller
+    // config, not observed on air, so it is worded as likely.
     function displaySSID(network) {
         if (network?.ssid) return network.ssid;
         const hint = network?.accessPoints?.find((ap) => ap.unifiHiddenSsid)?.unifiHiddenSsid;
-        return hint ? `(hidden: ${hint})` : "(hidden)";
+        return hint ? `(hidden, likely ${hint})` : "(hidden)";
     }
 
     function networkBandWidth(network) {

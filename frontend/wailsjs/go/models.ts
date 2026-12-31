@@ -634,7 +634,7 @@ export namespace main {
 	    ip: string;
 	    state: string;
 	    firmwareVersion?: string;
-	    clientCount: number;
+	    clientCount?: number;
 	    clients?: UniFiClientInfo[];
 	    isAccessPoint?: boolean;
 	    firmwareUpdatable?: boolean;
@@ -706,8 +706,8 @@ export namespace main {
 	    siteId?: string;
 	    siteName?: string;
 	    devices?: UniFiDeviceInfo[];
-	    wirelessClients: number;
-	    wiredClients: number;
+	    wirelessClients?: number;
+	    wiredClients?: number;
 	    // Go type: time
 	    lastUpdated: any;
 	
