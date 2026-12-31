@@ -31,6 +31,12 @@ func defaultGateway() (net.IP, error) {
 	}
 	defer unix.Close(sock)
 
+	// The routing socket also carries unrelated messages; without a timeout a
+	// missing reply would block the scan loop forever.
+	if err := unix.SetsockoptTimeval(sock, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 2}); err != nil {
+		return nil, fmt.Errorf("set routing socket timeout: %w", err)
+	}
+
 	seq := int32(unix.Getpid())
 	msgSize := int(unix.SizeofRtMsghdr) + int(unix.SizeofSockaddrInet4)*3
 	buf := make([]byte, msgSize)

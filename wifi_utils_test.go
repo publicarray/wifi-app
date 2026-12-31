@@ -121,11 +121,11 @@ func TestParseBitrateInfo(t *testing.T) {
 		{"600.0 MBit/s HE-MCS 11 160MHz HE-NSS 4 HE-GI 0.8us HE-DCM 0", "WiFi 6 (802.11ax)", "160", "4x4"},
 		// EHT carries an explicit EHT-NSS token; verify we extract it.
 		{"4800.0 MBit/s EHT-MCS 13 320MHz EHT-NSS 2", "WiFi 7 (802.11be)", "320", "2x2"},
-		// EHT without NSS token (older drivers) → fall back to 1x1 default.
-		{"4800.0 MBit/s EHT-MCS 13 320MHz", "WiFi 7 (802.11be)", "320", "1x1"},
+		// EHT without NSS token (older drivers, CoreWLAN) → stream count unknown.
+		{"4800.0 MBit/s EHT-MCS 13 320MHz", "WiFi 7 (802.11be)", "320", ""},
 		// UHR (WiFi 8) follows the same {prefix}-NSS pattern.
 		{"UHR-MCS 11 UHR-NSS 2", "WiFi 8 (802.11bn)", "20", "2x2"},
-		{"UHR-MCS 11", "WiFi 8 (802.11bn)", "20", "1x1"},
+		{"UHR-MCS 11", "WiFi 8 (802.11bn)", "20", ""},
 		// HT MCS index encodes streams: 0-7 = 1ss, 8-15 = 2ss, 16-23 = 3ss.
 		{"144.4 MBit/s 40MHz HT-MCS 7", "WiFi 4 (802.11n)", "40", "1x1"},
 		{"300.0 MBit/s 40MHz HT-MCS 15", "WiFi 4 (802.11n)", "40", "2x2"},

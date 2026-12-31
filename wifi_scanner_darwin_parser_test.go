@@ -125,6 +125,12 @@ func TestAirportParseLink_Connected(t *testing.T) {
 	if info["signal"] != "-55" || info["signal_avg"] != "-55" {
 		t.Errorf("signal/avg = %s / %s", info["signal"], info["signal_avg"])
 	}
+	if info["ssid"] != "HomeWiFi" {
+		t.Errorf("ssid = %q", info["ssid"])
+	}
+	if _, ok := info["tx_retries"]; ok {
+		t.Error("tx_retries must be absent: airport doesn't report it")
+	}
 	if info["channel"] != "36" {
 		t.Errorf("channel = %q", info["channel"])
 	}
@@ -168,3 +174,69 @@ func TestParseAirportSecurity(t *testing.T) {
 	}
 }
 
+func TestAirportParseScan_NestedValues(t *testing.T) {
+	aps, err := newTestAirportParser().ParseScan([]byte(`<plist><array><dict>
+		<key>80211D_IE</key><dict><key>IE_KEY_80211D_COUNTRY_CODE</key><string>AU</string></dict>
+		<key>BSSID</key><string>0:1b:63:4:5:6</string>
+		<key>CHANNEL</key><integer>36</integer>
+		<key>RATES</key><array><integer>6</integer><integer>12</integer></array>
+		<key>RSSI</key><integer>-60</integer>
+		<key>SSID_STR</key><string>Office</string>
+	</dict><dict><key>BSSID</key><string>aa:bb:cc:11:22:33</string><key>SSID_STR</key><string>Two</string></dict></array></plist>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aps) != 2 {
+		t.Fatalf("want 2 APs, got %d", len(aps))
+	}
+	if aps[0].SSID != "Office" || aps[0].BSSID != "00:1b:63:04:05:06" || aps[0].Signal != -60 || aps[1].SSID != "Two" {
+		t.Errorf("got %+v", aps)
+	}
+}
+
+func TestAirportChannelWidth(t *testing.T) {
+	for in, want := range map[string]int{"": 0, "1": 40, "-1": 40, "+1": 40, "80": 80, "7": 0} {
+		if got := airportChannelWidth(in); got != want {
+			t.Errorf("airportChannelWidth(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestParseMacChannel(t *testing.T) {
+	cases := []struct {
+		in              string
+		ch, freq, width int
+	}{
+		{"", 0, 0, 0},
+		{"5g36/80", 36, 5180, 80},
+		{"2g6/20", 6, 2437, 20},
+		{"6g37/160", 37, 6135, 160},
+		{"36 (5GHz, 80MHz)", 36, 5180, 80},
+		{"37 (6GHz, 160MHz)", 37, 6135, 160},
+		{"11", 11, 2462, 0},
+	}
+	for _, c := range cases {
+		if ch, freq, width := parseMacChannel(c.in); ch != c.ch || freq != c.freq || width != c.width {
+			t.Errorf("parseMacChannel(%q) = %d, %d, %d; want %d, %d, %d", c.in, ch, freq, width, c.ch, c.freq, c.width)
+		}
+	}
+}
+
+func TestParseNetstatCounters(t *testing.T) {
+	const out = `Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0        16384 <Link#1>                         500     0      60000      500     0      60000     0
+en0        1500  <Link#11>   aa:bb:cc:dd:ee:ff   1000     2    1500000      800     3     200000     9
+en0        1500  192.168.1     192.168.1.20      1000     -    1500000      800     -     200000     -
+`
+	want := trafficCounters{rxBytes: 1500000, txBytes: 200000, rxPackets: 1000, txPackets: 800}
+	if got, ok := parseNetstatCounters(out, "en0"); !ok || got != want {
+		t.Errorf("en0 = %+v, %v; want %+v", got, ok, want)
+	}
+	want = trafficCounters{rxBytes: 60000, txBytes: 60000, rxPackets: 500, txPackets: 500}
+	if got, ok := parseNetstatCounters(out, "lo0"); !ok || got != want {
+		t.Errorf("lo0 (no address) = %+v, %v; want %+v", got, ok, want)
+	}
+	if _, ok := parseNetstatCounters(out, "en1"); ok {
+		t.Error("en1 is not listed")
+	}
+}

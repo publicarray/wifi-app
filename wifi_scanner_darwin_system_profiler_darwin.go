@@ -67,6 +67,10 @@ func (p *systemProfilerParser) ParseScan(output []byte) ([]AccessPoint, error) {
 				}
 
 				freq := channelToFrequency(channel)
+				// The text form names the band, which 6 GHz needs.
+				if _, f, _ := parseMacChannel(getString(entry, "spairport_network_channel", "spairport_network_channel_string")); f != 0 {
+					freq = f
+				}
 				band := frequencyToBand(freq)
 
 				securityField := firstNonEmpty(
@@ -167,10 +171,12 @@ func parseSystemProfilerCurrentNetwork(output []byte) map[string]string {
 			// "MCS 9", "20 MHz"). Downstream consumers parse with
 			// strconv.Atoi/ParseFloat, so normalise to bare numbers here.
 			if channel := getString(current, "spairport_network_channel", "spairport_network_channel_string"); channel != "" {
-				if ch := parseFirstInt(channel); ch != 0 {
+				ch, freq, width := parseMacChannel(channel)
+				if ch != 0 {
 					info["channel"] = strconv.Itoa(ch)
+					info["frequency"] = strconv.Itoa(freq)
 				}
-				if width := parseChannelWidth(channel); width != 0 {
+				if width != 0 {
 					info["channel_width"] = strconv.Itoa(width)
 				}
 			}

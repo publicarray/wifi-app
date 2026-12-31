@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,12 +17,13 @@ type airportParser struct {
 
 // Regexes for the legacy `airport -I` output. Compiled once — these run on
 // every scan tick on the fallback path. Shared with parseAirportConnectionInfo
-// in wifi_scanner_darwin.go, which adds the SSID/phy-mode patterns it alone
+// in wifi_scanner_darwin.go, which adds the phy-mode pattern it alone
 // needs (keeping them here would trip staticcheck U1000 on non-darwin builds).
 var (
 	airportStateRegex   = regexp.MustCompile(`\s+state:\s+(\S+)`)
+	airportSSIDRegex    = regexp.MustCompile(`\s+SSID:\s+(.+)`)
 	airportBSSIDRegex   = regexp.MustCompile(`\s+BSSID:\s+([0-9a-fA-F:]+)`)
-	airportChannelRegex = regexp.MustCompile(`\s+channel:\s+(\d+)(?:,\s*(\d+))?`)
+	airportChannelRegex = regexp.MustCompile(`\s+channel:\s+(\d+)(?:,\s*([+-]?\d+))?`)
 	airportRSSIRegex    = regexp.MustCompile(`\s+agrCtlRSSI:\s+(-?\d+)`)
 	airportNoiseRegex   = regexp.MustCompile(`\s+agrCtlNoise:\s+(-?\d+)`)
 	airportRxRateRegex  = regexp.MustCompile(`\s+lastRxRate:\s+(\d+)`)
@@ -117,6 +119,9 @@ func (p *airportParser) ParseLink(output []byte) (map[string]string, error) {
 		if matches := airportStateRegex.FindStringSubmatch(line); matches != nil {
 			connected = matches[1] == "running"
 		}
+		if matches := airportSSIDRegex.FindStringSubmatch(line); matches != nil {
+			info["ssid"] = matches[1]
+		}
 		if matches := airportBSSIDRegex.FindStringSubmatch(line); matches != nil {
 			if norm := normalizeMAC(matches[1]); norm != "" {
 				info["bssid"] = norm
@@ -136,8 +141,8 @@ func (p *airportParser) ParseLink(output []byte) (map[string]string, error) {
 		}
 		if matches := airportChannelRegex.FindStringSubmatch(line); matches != nil {
 			info["channel"] = matches[1]
-			if len(matches) > 2 && matches[2] != "" {
-				info["channel_width"] = matches[2]
+			if width := airportChannelWidth(matches[2]); width != 0 {
+				info["channel_width"] = strconv.Itoa(width)
 			}
 		}
 	}
@@ -148,13 +153,6 @@ func (p *airportParser) ParseLink(output []byte) (map[string]string, error) {
 	}
 
 	info["connected"] = "true"
-	info["rx_bytes"] = "0"
-	info["tx_bytes"] = "0"
-	info["rx_packets"] = "0"
-	info["tx_packets"] = "0"
-	info["tx_retries"] = "0"
-	info["tx_failed"] = "0"
-	info["connected_time"] = "0"
 	return info, nil
 }
 
@@ -202,14 +200,6 @@ func (p *airportParser) ParseStation(output []byte) (map[string]string, error) {
 	}
 
 	stats["connected"] = "true"
-	stats["rx_bytes"] = "0"
-	stats["tx_bytes"] = "0"
-	stats["rx_packets"] = "0"
-	stats["tx_packets"] = "0"
-	stats["tx_retries"] = "0"
-	stats["tx_failed"] = "0"
-	stats["connected_time"] = "0"
-	stats["last_ack_signal"] = "0"
 	return stats, nil
 }
 
@@ -262,62 +252,80 @@ func parseAirportSecurity(security string) (string, []string, []string, string) 
 	return securityType, ciphers, authMethods, pmf
 }
 
+// parsePlistArray returns the dictionaries in the plist's top-level array.
 func parsePlistArray(data []byte) ([]map[string]interface{}, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
-	var (
-		inArray    bool
-		currentKey string
-		currentMap map[string]interface{}
-		result     []map[string]interface{}
-	)
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok || start.Name.Local != "array" {
+			continue
+		}
+		value, err := parsePlistValue(decoder, start)
+		if err != nil {
+			return nil, err
+		}
+		var result []map[string]interface{}
+		for _, item := range value.([]interface{}) {
+			if entry, ok := item.(map[string]interface{}); ok {
+				result = append(result, entry)
+			}
+		}
+		return result, nil
+	}
+}
 
+// parsePlistValue decodes one plist element whose start tag has been read.
+// Arrays and dictionaries nest: scan entries carry both (rates, per-IE
+// dictionaries), and their contents must not end the entry around them.
+func parsePlistValue(decoder *xml.Decoder, start xml.StartElement) (interface{}, error) {
+	switch start.Name.Local {
+	case "array", "dict":
+	case "true", "false":
+		return start.Name.Local == "true", decoder.Skip()
+	default:
+		text, err := readCharData(decoder)
+		return castPlistValue(start.Name.Local, text), err
+	}
+
+	items := []interface{}{}
+	entry := map[string]interface{}{}
+	key := ""
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			if err.Error() == "EOF" {
-				break
-			}
 			return nil, err
 		}
 		switch elem := token.(type) {
 		case xml.StartElement:
-			switch elem.Name.Local {
-			case "array":
-				inArray = true
-			case "dict":
-				if inArray {
-					currentMap = make(map[string]interface{})
+			if elem.Name.Local == "key" {
+				if key, err = readCharData(decoder); err != nil {
+					return nil, err
 				}
-			case "key":
-				currentKey, _ = readCharData(decoder)
-			case "string", "integer", "real", "date", "data":
-				valueText, _ := readCharData(decoder)
-				if currentMap != nil && currentKey != "" {
-					currentMap[currentKey] = castPlistValue(elem.Name.Local, valueText)
-				}
-			case "true":
-				if currentMap != nil && currentKey != "" {
-					currentMap[currentKey] = true
-				}
-			case "false":
-				if currentMap != nil && currentKey != "" {
-					currentMap[currentKey] = false
-				}
+				continue
+			}
+			value, err := parsePlistValue(decoder, elem)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, value)
+			if key != "" {
+				entry[key] = value
+				key = ""
 			}
 		case xml.EndElement:
-			switch elem.Name.Local {
-			case "dict":
-				if currentMap != nil {
-					result = append(result, currentMap)
-					currentMap = nil
-				}
-			case "array":
-				inArray = false
+			if start.Name.Local == "dict" {
+				return entry, nil
 			}
+			return items, nil
 		}
 	}
-
-	return result, nil
 }
 
 func readCharData(decoder *xml.Decoder) (string, error) {
@@ -425,3 +433,103 @@ func getBool(entry map[string]interface{}, key string) bool {
 	return false
 }
 
+// airportChannelWidth interprets the number after the comma in airport's
+// "channel: 36,80". It is either a width in MHz or, for 40 MHz channels, the
+// side the second channel is on (1 or -1). Returns 0 when unknown.
+func airportChannelWidth(value string) int {
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return 0
+	}
+	switch n {
+	case 1, -1:
+		return 40
+	case 20, 40, 80, 160, 320:
+		return n
+	}
+	return 0
+}
+
+// These match the channel notations of wdutil ("5g36/80") and
+// system_profiler ("36 (5GHz, 80MHz)").
+var (
+	wdutilChannelRegex   = regexp.MustCompile(`(?i)^\s*(?:([256])g)?\s*(\d+)(?:\s*/\s*(\d+))?`)
+	macChannelBandRegex  = regexp.MustCompile(`(?i)\b([256])\s*GHz`)
+	macChannelWidthRegex = regexp.MustCompile(`(?i)(\d+)\s*MHz`)
+)
+
+// parseMacChannel splits a wdutil or system_profiler channel description into
+// channel number, frequency and width. The band matters: 6 GHz reuses the
+// channel numbers of the other bands. Values it can't find are 0.
+func parseMacChannel(value string) (channel, freq, width int) {
+	m := wdutilChannelRegex.FindStringSubmatch(value)
+	if m == nil {
+		return 0, 0, 0
+	}
+	channel, _ = strconv.Atoi(m[2])
+	width, _ = strconv.Atoi(m[3])
+	band := m[1]
+	if b := macChannelBandRegex.FindStringSubmatch(value); b != nil {
+		band = b[1]
+	}
+	if w := macChannelWidthRegex.FindStringSubmatch(value); w != nil {
+		width, _ = strconv.Atoi(w[1])
+	}
+	freq = channelToFrequency(channel)
+	if band == "6" {
+		freq = 5950 + channel*5
+		if channel == 2 {
+			freq = Freq5935MHz // the one channel off the 5950 grid
+		}
+	}
+	return channel, freq, width
+}
+
+// parseNetstatCounters reads an interface's totals from `netstat -ibn`.
+// Columns are located from the right-hand end because the address column can
+// be empty. ok is false when the interface has no counters.
+func parseNetstatCounters(output, iface string) (stats trafficCounters, ok bool) {
+	var header []string
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if fields[0] == "Name" {
+			header = fields
+			continue
+		}
+		// The link-level row carries the interface totals; the per-address
+		// rows repeat them or show "-".
+		if header == nil || len(fields) < 3 || fields[0] != iface || !strings.HasPrefix(fields[2], "<Link") {
+			continue
+		}
+		column := func(name string) uint64 {
+			for i, h := range header {
+				if h != name {
+					continue
+				}
+				if j := len(fields) - (len(header) - i); j > 2 {
+					n, err := strconv.ParseUint(fields[j], 10, 64)
+					if err == nil {
+						ok = true
+					}
+					return n
+				}
+			}
+			return 0
+		}
+		stats = trafficCounters{
+			rxBytes:   column("Ibytes"),
+			txBytes:   column("Obytes"),
+			rxPackets: column("Ipkts"),
+			txPackets: column("Opkts"),
+		}
+		return stats, ok
+	}
+	return trafficCounters{}, false
+}
+
+type trafficCounters struct {
+	rxBytes, txBytes, rxPackets, txPackets uint64
+}

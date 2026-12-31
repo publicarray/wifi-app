@@ -144,6 +144,11 @@ static NSArray *cw_supported_phy_modes(CWNetwork *net) {
 	if (!net) {
 		return modes;
 	}
+	// kCWPHYMode11be, by value so older SDKs still compile this. Older macOS
+	// versions answer NO.
+	if ([net supportsPHYMode:(CWPHYMode)7]) {
+		[modes addObject:@(7)];
+	}
 	if ([net supportsPHYMode:kCWPHYMode11ax]) {
 		[modes addObject:@(kCWPHYMode11ax)];
 	}
@@ -581,6 +586,9 @@ func coreWLANLinkInfo(iface string) (map[string]string, error) {
 	if info["connected"] == "false" {
 		return info, nil
 	}
+	if current.SSID != "" {
+		info["ssid"] = current.SSID
+	}
 	if current.BSSID != "" {
 		info["bssid"] = strings.ToLower(current.BSSID)
 	}
@@ -618,13 +626,6 @@ func coreWLANLinkInfo(iface string) (map[string]string, error) {
 	if std := cwPhyModeStandard(current.PhyMode); std != "" {
 		info["wifi_standard"] = std
 	}
-	info["rx_bytes"] = "0"
-	info["tx_bytes"] = "0"
-	info["rx_packets"] = "0"
-	info["tx_packets"] = "0"
-	info["tx_retries"] = "0"
-	info["tx_failed"] = "0"
-	info["connected_time"] = "0"
 	return info, nil
 }
 
@@ -676,14 +677,6 @@ func coreWLANStationInfo(iface string) (map[string]string, error) {
 	if std := cwPhyModeStandard(current.PhyMode); std != "" {
 		stats["wifi_standard"] = std
 	}
-	stats["rx_bytes"] = "0"
-	stats["tx_bytes"] = "0"
-	stats["rx_packets"] = "0"
-	stats["tx_packets"] = "0"
-	stats["tx_retries"] = "0"
-	stats["tx_failed"] = "0"
-	stats["connected_time"] = "0"
-	stats["last_ack_signal"] = "0"
 	return stats, nil
 }
 
@@ -769,8 +762,8 @@ func cwPhyModeCapability(mode int) string {
 // cwBitrateInfoString synthesises a bitrate-info string in the format
 // parseBitrateInfo (wifi_utils.go) understands, so the existing service code
 // can derive WiFiStandard / ChannelWidth / MIMOConfig from CoreWLAN data.
-// CoreWLAN does not expose spatial-stream count, so MIMO ends up as the
-// default 1x1.
+// CoreWLAN does not expose spatial-stream count, so MIMO stays
+// unknown.
 func cwBitrateInfoString(phyMode, channelWidthMHz int, txRate float64) string {
 	parts := make([]string, 0, 3)
 	if txRate > 0 {

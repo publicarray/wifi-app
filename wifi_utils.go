@@ -514,9 +514,6 @@ func NormalizeClientStats(stats *ClientStats) {
 	if stats.WiFiStandard == "" {
 		stats.WiFiStandard = "Unknown"
 	}
-	if stats.MIMOConfig == "" {
-		stats.MIMOConfig = "1x1"
-	}
 	if stats.SNR == 0 && stats.Noise != 0 {
 		stats.SNR = stats.Signal - stats.Noise
 	}
@@ -567,8 +564,6 @@ func isDFSChannel(channel int) bool {
 func parseBitrateInfo(bitrateInfo string) (wifiStandard, channelWidth, mimoConfig string) {
 	wifiStandard = "802.11"
 	channelWidth = "20"
-	mimoConfig = "1x1"
-
 	if strings.Contains(bitrateInfo, "UHR") {
 		wifiStandard = "WiFi 8 (802.11bn)"
 	} else if strings.Contains(bitrateInfo, "EHT") {
@@ -582,6 +577,7 @@ func parseBitrateInfo(bitrateInfo string) (wifiStandard, channelWidth, mimoConfi
 		wifiStandard = "WiFi 4 (802.11n)"
 	} else {
 		wifiStandard = "Legacy (802.11a/b/g)"
+		mimoConfig = "1x1" // these have a single stream by definition
 	}
 
 	if strings.Contains(bitrateInfo, "320MHz") {

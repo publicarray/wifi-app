@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"regexp"
@@ -25,7 +26,7 @@ type darwinScanner struct {
 	hasCoreWLAN       bool
 	airportParser     *airportParser
 	systemParser      *systemProfilerParser
-	baselineStats     map[string]trafficStats
+	baselineStats     map[string]trafficCounters
 	connectionStart   map[string]time.Time
 	mu                sync.Mutex
 	// macHelperPath is the absolute path to the bundled wifi-app-mac-helper
@@ -33,14 +34,6 @@ type darwinScanner struct {
 	// helper ships alongside the main executable, in which case scans fall
 	// back to plain CoreWLAN data without the IE-derived advanced fields.
 	macHelperPath string
-}
-
-type trafficStats struct {
-	inOctets   uint64
-	outOctets  uint64
-	inPackets  uint64
-	outPackets uint64
-	timestamp  time.Time
 }
 
 func NewWiFiScanner(cacheFile string) WiFiBackend {
@@ -62,7 +55,7 @@ func NewWiFiScanner(cacheFile string) WiFiBackend {
 		hasCoreWLAN:       coreWLANAvailable(),
 		airportParser:     &airportParser{ouiLookup: ouiLookup},
 		systemParser:      &systemProfilerParser{ouiLookup: ouiLookup},
-		baselineStats:     make(map[string]trafficStats),
+		baselineStats:     make(map[string]trafficCounters),
 		connectionStart:   make(map[string]time.Time),
 		macHelperPath:     defaultMacHelperPath(),
 	}
@@ -194,6 +187,14 @@ func (s *darwinScanner) GetConnectionInfo(iface string) (ConnectionInfo, error) 
 }
 
 func (s *darwinScanner) GetStationStats(iface string) (map[string]string, error) {
+	stats, err := s.stationStats(iface)
+	if err == nil && stats["connected"] == "true" {
+		s.addTrafficStats(iface, stats)
+	}
+	return stats, err
+}
+
+func (s *darwinScanner) stationStats(iface string) (map[string]string, error) {
 	if s.hasCoreWLAN {
 		stats, err := coreWLANStationInfo(iface)
 		if err == nil {
@@ -244,6 +245,18 @@ func (s *darwinScanner) GetStationStats(iface string) (map[string]string, error)
 }
 
 func (s *darwinScanner) GetLinkInfo(iface string) (map[string]string, error) {
+	link, err := s.linkInfo(iface)
+	if err == nil && link["connected"] != "true" {
+		// The next connection starts counting from zero again.
+		s.mu.Lock()
+		delete(s.baselineStats, iface)
+		delete(s.connectionStart, iface)
+		s.mu.Unlock()
+	}
+	return link, err
+}
+
+func (s *darwinScanner) linkInfo(iface string) (map[string]string, error) {
 	if s.hasCoreWLAN {
 		link, err := coreWLANLinkInfo(iface)
 		if err == nil {
@@ -256,8 +269,7 @@ func (s *darwinScanner) GetLinkInfo(iface string) (map[string]string, error) {
 		if err != nil {
 			return map[string]string{"connected": "false"}, fmt.Errorf("failed to get link info with airport: %w", err)
 		}
-		result, _ := s.airportParser.ParseLink(output)
-		return s.enrichWithTrafficStats(iface, result), nil
+		return s.airportParser.ParseLink(output)
 	}
 
 	if s.hasWdutil {
@@ -266,8 +278,7 @@ func (s *darwinScanner) GetLinkInfo(iface string) (map[string]string, error) {
 		if err != nil {
 			return map[string]string{"connected": "false"}, fmt.Errorf("failed to get link info with wdutil: %w (output: %s)", err, string(output))
 		}
-		result := parseWdutilLinkInfo(output)
-		return s.enrichWithTrafficStats(iface, result), nil
+		return parseWdutilLinkInfo(output), nil
 	}
 
 	if s.hasSystemProfiler {
@@ -276,8 +287,7 @@ func (s *darwinScanner) GetLinkInfo(iface string) (map[string]string, error) {
 		if err != nil {
 			return map[string]string{"connected": "false"}, fmt.Errorf("failed to get link info with system_profiler: %w", err)
 		}
-		result := parseSystemProfilerLinkInfo(output)
-		return s.enrichWithTrafficStats(iface, result), nil
+		return parseSystemProfilerLinkInfo(output), nil
 	}
 
 	if s.hasNetworksetup {
@@ -289,155 +299,46 @@ func (s *darwinScanner) GetLinkInfo(iface string) (map[string]string, error) {
 		if info.BSSID != "" {
 			link["bssid"] = info.BSSID
 		}
-		return s.enrichWithTrafficStats(iface, link), nil
+		return link, nil
 	}
 
 	return map[string]string{"connected": "false"}, fmt.Errorf("no macOS WiFi info command available (airport/wdutil/system_profiler/networksetup missing)")
 }
 
-func (s *darwinScanner) enrichWithTrafficStats(iface string, result map[string]string) map[string]string {
-	if result["connected"] != "true" {
-		s.mu.Lock()
-		delete(s.baselineStats, iface)
-		delete(s.connectionStart, iface)
-		s.mu.Unlock()
-		return result
+// addTrafficStats fills in the bytes, packets and time since this connection
+// was first seen. macOS has no public source for WiFi retries, and the
+// interface's collision and error counters measure something else, so those
+// keys stay absent ("not reported").
+func (s *darwinScanner) addTrafficStats(iface string, stats map[string]string) {
+	output, err := exec.Command("netstat", "-ibn", "-I", iface).Output()
+	if err != nil {
+		slog.Debug("netstat failed", "iface", iface, "err", err)
+		return
 	}
-
-	traffic, err := s.getTrafficStats(iface)
-	if err != nil || traffic["rx_bytes"] == "0" {
-		result["rx_bytes"] = "0"
-		result["tx_bytes"] = "0"
-		result["rx_packets"] = "0"
-		result["tx_packets"] = "0"
-		result["tx_retries"] = "0"
-		result["tx_failed"] = "0"
-		result["connected_time"] = "0"
-		result["retry_rate"] = "0.00"
-		return result
+	now, ok := parseNetstatCounters(string(output), iface)
+	if !ok {
+		return
 	}
-
-	rxBytesNow, _ := strconv.ParseUint(traffic["rx_bytes"], 10, 64)
-	txBytesNow, _ := strconv.ParseUint(traffic["tx_bytes"], 10, 64)
-	rxPktsNow, _ := strconv.ParseUint(traffic["rx_packets"], 10, 64)
-	txPktsNow, _ := strconv.ParseUint(traffic["tx_packets"], 10, 64)
 
 	s.mu.Lock()
-	baseline, hasBaseline := s.baselineStats[iface]
-	connStart, hasConnStart := s.connectionStart[iface]
-
-	if !hasBaseline {
-		baseline = trafficStats{
-			inOctets:   rxBytesNow,
-			outOctets:  txBytesNow,
-			inPackets:  rxPktsNow,
-			outPackets: txPktsNow,
-			timestamp:  time.Now(),
-		}
-		s.baselineStats[iface] = baseline
+	baseline, seen := s.baselineStats[iface]
+	if !seen {
+		baseline = now
+		s.baselineStats[iface] = now
+		s.connectionStart[iface] = time.Now()
 	}
-	if !hasConnStart {
-		connStart = time.Now()
-		s.connectionStart[iface] = connStart
-	}
+	start := s.connectionStart[iface]
 	s.mu.Unlock()
 
-	rxDelta := saturatingSubUint64(rxBytesNow, baseline.inOctets)
-	txDelta := saturatingSubUint64(txBytesNow, baseline.outOctets)
-	rxPktsDelta := saturatingSubUint64(rxPktsNow, baseline.inPackets)
-	txPktsDelta := saturatingSubUint64(txPktsNow, baseline.outPackets)
-	connectedTime := int(time.Since(connStart).Seconds())
-
-	result["rx_bytes"] = strconv.FormatUint(rxDelta, 10)
-	result["tx_bytes"] = strconv.FormatUint(txDelta, 10)
-	result["rx_packets"] = strconv.FormatUint(rxPktsDelta, 10)
-	result["tx_packets"] = strconv.FormatUint(txPktsDelta, 10)
-	result["connected_time"] = strconv.Itoa(connectedTime)
-
-	retries, _ := strconv.ParseUint(traffic["tx_retries"], 10, 64)
-	result["tx_retries"] = strconv.FormatUint(retries, 10)
-
-	failed, _ := strconv.ParseUint(traffic["tx_failed"], 10, 64)
-	result["tx_failed"] = strconv.FormatUint(failed, 10)
-
-	retryRate := 0.0
-	if txPktsDelta > 0 {
-		retryRate = float64(retries) / float64(txPktsDelta) * 100.0
-		if retryRate > 100.0 {
-			retryRate = 100.0
-		}
-	}
-	result["retry_rate"] = fmt.Sprintf("%.2f", retryRate)
-
-	return result
+	stats["rx_bytes"] = strconv.FormatUint(saturatingSubUint64(now.rxBytes, baseline.rxBytes), 10)
+	stats["tx_bytes"] = strconv.FormatUint(saturatingSubUint64(now.txBytes, baseline.txBytes), 10)
+	stats["rx_packets"] = strconv.FormatUint(saturatingSubUint64(now.rxPackets, baseline.rxPackets), 10)
+	stats["tx_packets"] = strconv.FormatUint(saturatingSubUint64(now.txPackets, baseline.txPackets), 10)
+	stats["connected_time"] = strconv.Itoa(int(time.Since(start).Seconds()))
 }
 
 func (s *darwinScanner) Close() error {
 	return nil
-}
-
-func (s *darwinScanner) getTrafficStats(iface string) (map[string]string, error) {
-	result := make(map[string]string)
-
-	cmd := exec.Command("netstat", "-i", "-b")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return result, err
-	}
-
-	var ifaceData struct {
-		ibytes, obytes    uint64
-		ipkts, opkts      uint64
-		collisions, drops uint64
-	}
-
-	scanner := bufio.NewScanner(bytes.NewReader(output))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "Name") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 10 {
-			continue
-		}
-		// Use exact interface name - already validated as WiFi from GetInterfaces()
-		if fields[0] != iface {
-			continue
-		}
-		if ib, err := strconv.ParseUint(fields[4], 10, 64); err == nil {
-			ifaceData.ibytes = ib
-		}
-		if ob, err := strconv.ParseUint(fields[6], 10, 64); err == nil {
-			ifaceData.obytes = ob
-		}
-		if ip, err := strconv.ParseUint(fields[3], 10, 64); err == nil {
-			ifaceData.ipkts = ip
-		}
-		if op, err := strconv.ParseUint(fields[5], 10, 64); err == nil {
-			ifaceData.opkts = op
-		}
-		if len(fields) >= 9 {
-			if coll, err := strconv.ParseUint(fields[8], 10, 64); err == nil {
-				ifaceData.collisions = coll
-			}
-		}
-		if len(fields) >= 10 {
-			if drops, err := strconv.ParseUint(fields[9], 10, 64); err == nil {
-				ifaceData.drops = drops
-			}
-		}
-		break
-	}
-
-	result["rx_bytes"] = strconv.FormatUint(ifaceData.ibytes, 10)
-	result["tx_bytes"] = strconv.FormatUint(ifaceData.obytes, 10)
-	result["rx_packets"] = strconv.FormatUint(ifaceData.ipkts, 10)
-	result["tx_packets"] = strconv.FormatUint(ifaceData.opkts, 10)
-	result["tx_retries"] = strconv.FormatUint(ifaceData.collisions, 10)
-	result["tx_failed"] = strconv.FormatUint(ifaceData.drops, 10)
-
-	return result, nil
 }
 
 func findAirportPath() string {
@@ -456,11 +357,10 @@ func findAirportPath() string {
 	return ""
 }
 
-// airport -I patterns used only by parseAirportConnectionInfo; the rest of
+// airport -I pattern used only by parseAirportConnectionInfo; the rest of
 // the airport regexes live in wifi_scanner_darwin_parser.go (portable file).
 var (
-	airportSSIDRegex = regexp.MustCompile(`\s+SSID:\s+(.+)`)
-	airportPhyRegex  = regexp.MustCompile(`\s+phy mode:\s+(\S+)`)
+	airportPhyRegex = regexp.MustCompile(`\s+phy mode:\s+(\S+)`)
 )
 
 func parseAirportConnectionInfo(output []byte) ConnectionInfo {
@@ -498,10 +398,8 @@ func parseAirportConnectionInfo(output []byte) ConnectionInfo {
 				connInfo.Channel = ch
 				connInfo.Frequency = channelToFrequency(ch)
 			}
-			if len(matches) > 2 && matches[2] != "" {
-				if width, err := strconv.Atoi(matches[2]); err == nil {
-					connInfo.ChannelWidth = width
-				}
+			if width := airportChannelWidth(matches[2]); width != 0 {
+				connInfo.ChannelWidth = width
 			}
 		}
 		if matches := rssiRegex.FindStringSubmatch(line); matches != nil {
@@ -543,22 +441,10 @@ func parseWdutilConnectionInfo(output []byte) ConnectionInfo {
 	connInfo.Connected = isConnectedState(firstValue(values, "state", "status", "link status")) || connInfo.SSID != "" || connInfo.BSSID != ""
 
 	if channel := firstValue(values, "channel", "primary channel"); channel != "" {
-		if ch := parseFirstInt(channel); ch != 0 {
-			connInfo.Channel = ch
-			connInfo.Frequency = channelToFrequency(ch)
-		}
-		if width := parseChannelWidth(channel); width != 0 {
-			connInfo.ChannelWidth = width
-		}
-		if connInfo.Channel == 0 {
-			if ch, width := parseWdutilChannel(channel); ch != 0 {
-				connInfo.Channel = ch
-				connInfo.Frequency = channelToFrequency(ch)
-				if width != 0 {
-					connInfo.ChannelWidth = width
-				}
-			}
-		}
+		ch, freq, width := parseMacChannel(channel)
+		connInfo.Channel = ch
+		connInfo.Frequency = freq
+		connInfo.ChannelWidth = width
 	}
 	if width := parseChannelWidth(firstValue(values, "channel width", "chan width")); width != 0 {
 		connInfo.ChannelWidth = width
@@ -594,6 +480,9 @@ func parseWdutilLinkInfo(output []byte) map[string]string {
 	if !connected {
 		return info
 	}
+	if ssid := firstValue(values, "ssid"); ssid != "" {
+		info["ssid"] = ssid
+	}
 	if bssid := extractBSSID(firstValue(values, "bssid", "ap bssid", "current bssid")); bssid != "" {
 		info["bssid"] = bssid
 	}
@@ -607,27 +496,17 @@ func parseWdutilLinkInfo(output []byte) map[string]string {
 	if tx := parseFirstFloat(firstValue(values, "tx rate", "last tx rate", "tx bitrate")); tx != 0 {
 		info["tx_bitrate"] = strconv.FormatFloat(tx, 'f', -1, 64)
 	}
-	if channel := parseFirstInt(firstValue(values, "channel", "primary channel")); channel != 0 {
-		info["channel"] = strconv.Itoa(channel)
+	ch, freq, width := parseMacChannel(firstValue(values, "channel", "primary channel"))
+	if w := parseChannelWidth(firstValue(values, "channel width", "chan width")); w != 0 {
+		width = w
 	}
-	if width := parseChannelWidth(firstValue(values, "channel width", "chan width", "channel")); width != 0 {
+	if ch != 0 {
+		info["channel"] = strconv.Itoa(ch)
+		info["frequency"] = strconv.Itoa(freq)
+	}
+	if width != 0 {
 		info["channel_width"] = strconv.Itoa(width)
 	}
-	if info["channel"] == "" {
-		if ch, width := parseWdutilChannel(firstValue(values, "channel", "primary channel")); ch != 0 {
-			info["channel"] = strconv.Itoa(ch)
-			if info["channel_width"] == "" && width != 0 {
-				info["channel_width"] = strconv.Itoa(width)
-			}
-		}
-	}
-	info["rx_bytes"] = "0"
-	info["tx_bytes"] = "0"
-	info["rx_packets"] = "0"
-	info["tx_packets"] = "0"
-	info["tx_retries"] = "0"
-	info["tx_failed"] = "0"
-	info["connected_time"] = "0"
 	return info
 }
 
@@ -659,14 +538,6 @@ func parseWdutilStationInfo(output []byte) map[string]string {
 	if tx := parseFirstFloat(firstValue(values, "tx rate", "last tx rate", "tx bitrate")); tx != 0 {
 		stats["tx_bitrate"] = strconv.FormatFloat(tx, 'f', -1, 64)
 	}
-	stats["rx_bytes"] = "0"
-	stats["tx_bytes"] = "0"
-	stats["rx_packets"] = "0"
-	stats["tx_packets"] = "0"
-	stats["tx_retries"] = "0"
-	stats["tx_failed"] = "0"
-	stats["connected_time"] = "0"
-	stats["last_ack_signal"] = "0"
 	return stats
 }
 
@@ -676,10 +547,8 @@ func parseSystemProfilerConnectionInfo(output []byte) ConnectionInfo {
 	connInfo.Connected = info["connected"] == "true"
 	connInfo.SSID = info["ssid"]
 	connInfo.BSSID = info["bssid"]
-	if ch := parseFirstInt(info["channel"]); ch != 0 {
-		connInfo.Channel = ch
-		connInfo.Frequency = channelToFrequency(ch)
-	}
+	connInfo.Channel = parseFirstInt(info["channel"])
+	connInfo.Frequency = parseFirstInt(info["frequency"])
 	if width := parseChannelWidth(info["channel_width"]); width != 0 {
 		connInfo.ChannelWidth = width
 	}
@@ -780,10 +649,9 @@ func firstValue(values map[string]string, keys ...string) string {
 // Parsing helpers below run once per key per tick on the wdutil /
 // system_profiler fallback paths — keep their regexes package-level.
 var (
-	firstIntRegex      = regexp.MustCompile(`-?\d+`)
-	firstFloatRegex    = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
-	channelWidthRegex  = regexp.MustCompile(`(\d+)\s*MHz`)
-	wdutilChannelRegex = regexp.MustCompile(`(?i)(?:2g|5g|6g)?\s*(\d+)\s*/\s*(\d+)`)
+	firstIntRegex     = regexp.MustCompile(`-?\d+`)
+	firstFloatRegex   = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+	channelWidthRegex = regexp.MustCompile(`(\d+)\s*MHz`)
 	// Octets may be unpadded in legacy tool output ("0:1b:63:4:5:6").
 	bssidExtractRegex = regexp.MustCompile(`([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}`)
 )
@@ -821,16 +689,6 @@ func parseChannelWidth(value string) int {
 	return 0
 }
 
-func parseWdutilChannel(value string) (int, int) {
-	matches := wdutilChannelRegex.FindStringSubmatch(value)
-	if len(matches) < 3 {
-		return 0, 0
-	}
-	channel, _ := strconv.Atoi(matches[1])
-	width, _ := strconv.Atoi(matches[2])
-	return channel, width
-}
-
 func isEmptyWdutilValue(value string) bool {
 	trimmed := strings.TrimSpace(strings.ToLower(value))
 	return trimmed == "none" || trimmed == "n/a" || trimmed == "null"
@@ -850,6 +708,9 @@ func normalizeWiFiStandard(value string) string {
 	value = strings.TrimSpace(value)
 	if strings.Contains(value, "802.11") {
 		return value
+	}
+	if strings.Contains(strings.ToLower(value), "be") {
+		return "802.11be"
 	}
 	if strings.Contains(strings.ToLower(value), "ax") {
 		return "802.11ax"
