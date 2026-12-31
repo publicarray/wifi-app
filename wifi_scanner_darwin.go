@@ -549,7 +549,7 @@ func parseSystemProfilerConnectionInfo(output []byte) ConnectionInfo {
 	connInfo.BSSID = info["bssid"]
 	connInfo.Channel = parseFirstInt(info["channel"])
 	connInfo.Frequency = parseFirstInt(info["frequency"])
-	if width := parseChannelWidth(info["channel_width"]); width != 0 {
+	if width := parseFirstInt(info["channel_width"]); width != 0 {
 		connInfo.ChannelWidth = width
 	}
 	if signal := parseFirstInt(info["signal"]); signal != 0 {

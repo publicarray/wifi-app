@@ -22,12 +22,25 @@ function sameRadio(a, b) {
     return x[3] === y[3] && x[5] >> 4 === y[5] >> 4;
 }
 
+// A radio doesn't offer the same network twice, so two BSSIDs with the same
+// name are two APs, unless the controller says otherwise.
+function repeatsNetwork(group, ap) {
+    return group.some(
+        (m) =>
+            ap.ssid &&
+            m.ssid === ap.ssid &&
+            !(m.unifiDeviceId && m.unifiDeviceId === ap.unifiDeviceId),
+    );
+}
+
 // Groups scanned BSSIDs into radios. Each result is the connected BSSID, or
 // else the strongest one (named before hidden), plus `networkCount`.
 export function groupRadios(aps, connectedBSSID = "") {
     const groups = [];
     for (const ap of aps) {
-        const group = groups.find((g) => sameRadio(g[0], ap));
+        const group = groups.find(
+            (g) => sameRadio(g[0], ap) && !repeatsNetwork(g, ap),
+        );
         if (group) group.push(ap);
         else groups.push([ap]);
     }

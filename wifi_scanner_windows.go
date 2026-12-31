@@ -241,12 +241,13 @@ type bssInfo struct {
 
 // LastScanStart returns the time since which every audible AP must have been
 // heard again. WlanScan is asynchronous, so the list belongs to the previous
-// request, and drivers get up to 4 s to finish one. Zero until there is one.
+// request, and drivers get up to 4 s to finish one. Zero when there is none, or
+// when that request failed.
 func (s *windowsScanner) LastScanStart() time.Time {
 	if s.prevScanStart.IsZero() {
 		return time.Time{}
 	}
-	if limit := s.lastScanStart.Add(-windowsScanWindow); s.prevScanStart.After(limit) {
+	if limit := s.lastScanStart.Add(-windowsScanWindow); !s.lastScanStart.IsZero() && s.prevScanStart.After(limit) {
 		return limit
 	}
 	return s.prevScanStart
@@ -406,9 +407,9 @@ func (s *windowsScanner) ScanNetworks(iface string) ([]AccessPoint, error) {
 
 	if ret != 0 {
 		slog.Warn("WlanScan failed", "ret", ret)
-	} else {
-		s.prevScanStart, s.lastScanStart = s.lastScanStart, scanStart
+		scanStart = time.Time{} // the next list will hold nothing new
 	}
+	s.prevScanStart, s.lastScanStart = s.lastScanStart, scanStart
 
 	// WlanScan is asynchronous and typically takes ~4 s to sweep all channels;
 	// the BSS list fetched below therefore reflects the *previous* sweep. At

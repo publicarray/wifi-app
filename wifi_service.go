@@ -669,11 +669,16 @@ func (ws *WiFiService) updateClientStatsLocked(iface string, linkInfo map[string
 		// emit it directly). Don't let an explicit wifi_standard skip it.
 		if txBitrateInfo := stationStats["tx_bitrate_info"]; txBitrateInfo != "" {
 			parsedStd, parsedWidth, parsedMimo := parseBitrateInfo(txBitrateInfo)
-			if ws.clientStats.WiFiStandard == "" {
+			// The rate describes the latest frame. Right after joining that can
+			// be a slow legacy one (or nothing yet), so let later frames
+			// improve on it, but never the other way round.
+			std := ws.clientStats.WiFiStandard
+			if std == "" || std == "Unknown" || strings.HasPrefix(std, "Legacy") {
 				ws.clientStats.WiFiStandard = parsedStd
 			}
-			if ws.clientStats.ChannelWidth == 0 {
-				ws.clientStats.ChannelWidth, _ = strconv.Atoi(parsedWidth)
+			if linkInfo["channel_width"] == "" && stationStats["channel_width"] == "" {
+				width, _ := strconv.Atoi(parsedWidth)
+				ws.clientStats.ChannelWidth = max(ws.clientStats.ChannelWidth, width)
 			}
 			if parsedMimo != "" && parsedMimo != "1x1" {
 				ws.clientStats.MIMOConfig = parsedMimo

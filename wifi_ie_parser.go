@@ -401,11 +401,40 @@ func parseHECapabilitiesElement(data []byte, ap *AccessPoint) {
 
 func parseHEOperation(data []byte, ap *AccessPoint) {
 	// HE Operation Element per IEEE 802.11ax-2021 section 9.4.2.243.
-	// Byte 3, bits 0-5 = BSS Color (0-63).
+	// Structure: HE Operation Parameters (3) + BSS Color Information (1) +
+	// Basic HE-MCS and NSS Set (2) + optional fields announced by the
+	// parameters. Byte 3, bits 0-5 = BSS Color (0-63).
 	if len(data) < 4 {
 		return
 	}
 	ap.BSSColor = int(data[3] & 0x3F)
+
+	if data[2]&0x02 == 0 { // B17: 6 GHz Operation Information present
+		return
+	}
+	offset := 6
+	if data[1]&0x40 != 0 { // B14: VHT Operation Information present
+		offset += 3
+	}
+	if data[1]&0x80 != 0 { // B15: Co-Hosted BSS, adds Max Co-Hosted BSSID Indicator
+		offset++
+	}
+	// 6 GHz beacons carry no HT/VHT elements, so this is where the width is.
+	// Primary Channel (1) + Control (1, B0-B1 = width) + centre channels + rate.
+	if len(data) >= offset+5 {
+		widenChannel(ap, 20<<(data[offset+1]&0x03))
+	}
+}
+
+// widenChannel raises the channel width, and the maximum rate already worked
+// out for the narrower one along with it.
+func widenChannel(ap *AccessPoint, width int) {
+	old := max(ap.ChannelWidth, 20)
+	if width <= old {
+		return
+	}
+	ap.ChannelWidth = width
+	ap.MaxPhyRate = ap.MaxPhyRate * width / old
 }
 
 // parseSpatialReuse reads the Spatial Reuse Parameter Set element (IEEE
@@ -425,10 +454,6 @@ func parseEHTCapabilitiesElement(data []byte, ap *AccessPoint) {
 		ap.QAMSupport = 4096
 	}
 
-	if len(data) >= 2 && (data[1]&0x02) != 0 && ap.ChannelWidth < 320 {
-		ap.ChannelWidth = 320
-	}
-
 	if maxMcs := parseEHTMaxMCS(data); maxMcs > 0 {
 		streams := ap.MIMOStreams
 		if streams <= 0 {
@@ -441,8 +466,15 @@ func parseEHTCapabilitiesElement(data []byte, ap *AccessPoint) {
 }
 
 func parseEHTOperation(data []byte, ap *AccessPoint) {
-	_ = data
-	_ = ap
+	// EHT Operation Element per IEEE 802.11be section 9.4.2.311: Parameters
+	// (1, B0 = operation information present) + Basic EHT-MCS and NSS Set (4) +
+	// Control (1, B0-B2 = width: 20, 40, 80, 160, 320) + centre channels (2).
+	if len(data) < 8 || data[0]&0x01 == 0 {
+		return
+	}
+	if w := data[5] & 0x07; w <= 4 {
+		widenChannel(ap, 20<<w)
+	}
 }
 
 // parseMultiLinkElement reads a Multi-Link Element (Element ID Extension 107)

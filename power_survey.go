@@ -108,7 +108,7 @@ func (s *powerSurvey) radioKey(ap AccessPoint) string {
 		return bssid
 	}
 	key := ap.UniFiDeviceID + "/" + ap.Band
-	if known && old == bssid {
+	if known && old != key {
 		s.mergeRadio(old, key)
 	}
 	s.keys[bssid] = key
@@ -225,12 +225,17 @@ func (s *powerSurvey) record(aps []AccessPoint, scanStart time.Time) {
 	}
 
 	for band, heard := range byBand {
+		gap := s.misses[band]
 		s.misses[band] = 0
 		best := heard[0]
 		for _, h := range heard[1:] {
 			if h.signal > best.signal {
 				best = h
 			}
+		}
+		// The gap also borders on the radio found at its far side.
+		if gap >= powerMissesForGap && s.lastBest[band] != best.key {
+			s.radios[best.key].missed += gap - powerMissesForGap + 1
 		}
 		s.lastBest[band] = best.key
 		for _, h := range heard {

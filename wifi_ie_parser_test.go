@@ -88,11 +88,11 @@ func TestParseInformationElements_StreamMixed(t *testing.T) {
 	// Real-world beacons concatenate many IEs. Make sure the walker handles
 	// a multi-element stream and populates several fields independently.
 	stream := concatIEs(
-		buildIE(7, []byte{'U', 'S', 'I'}),                       // Country = "US", indoor
-		buildIE(70, []byte{0x02}),                               // RM: Neighbor Report
-		buildIE(127, []byte{0x00, 0x00, 0x08}),                  // Extended Caps: BSS Transition
-		buildIE(5, []byte{0x00, 0x02, 0x00}),                    // TIM: DTIM = 2
-		buildIE(255, []byte{36, 0x00, 0x00, 0x00, 0x05, 0, 0}),  // HE Operation: BSSColor = 5
+		buildIE(7, []byte{'U', 'S', 'I'}),                      // Country = "US", indoor
+		buildIE(70, []byte{0x02}),                              // RM: Neighbor Report
+		buildIE(127, []byte{0x00, 0x00, 0x08}),                 // Extended Caps: BSS Transition
+		buildIE(5, []byte{0x00, 0x02, 0x00}),                   // TIM: DTIM = 2
+		buildIE(255, []byte{36, 0x00, 0x00, 0x00, 0x05, 0, 0}), // HE Operation: BSSColor = 5
 	)
 
 	var ap AccessPoint
@@ -299,5 +299,35 @@ func TestParseInformationElements_TPCReport(t *testing.T) {
 	), &ap)
 	if ap.TxPower != 22 {
 		t.Errorf("TxPower = %d, want 22", ap.TxPower)
+	}
+}
+
+func TestParseInformationElements_6GHzWidth(t *testing.T) {
+	heOp := func(flags byte, extra []byte, control byte) []byte {
+		body := []byte{36, 0, flags, 0x02, 0x2A, 0xFC, 0xFF}
+		body = append(body, extra...)
+		return buildIE(255, append(body, 37, control, 39, 47, 0))
+	}
+	ehtOp := func(params, control byte) []byte {
+		return buildIE(255, []byte{106, params, 0x44, 0x44, 0x44, 0x44, control, 0, 0})
+	}
+	cases := []struct {
+		name string
+		ies  []byte
+		want int
+	}{
+		{"HE 160", heOp(0, nil, 3), 160},
+		{"HE 80 after VHT info and co-hosted", heOp(0xC0, []byte{1, 2, 3, 4}, 2), 80},
+		{"HE 20", heOp(0, nil, 0), 20},
+		{"EHT 320", concatIEs(heOp(0, nil, 3), ehtOp(1, 4)), 320},
+		{"EHT without operation info", concatIEs(heOp(0, nil, 3), ehtOp(0, 4)), 160},
+		{"truncated", buildIE(255, []byte{36, 0, 0, 0x02, 0x2A, 0xFC, 0xFF, 37, 3}), 20},
+	}
+	for _, c := range cases {
+		ap := AccessPoint{ChannelWidth: 20, MaxPhyRate: 287}
+		parseInformationElements(c.ies, &ap)
+		if ap.ChannelWidth != c.want || ap.MaxPhyRate != 287*c.want/20 {
+			t.Errorf("%s: width %d, rate %d; want %d, %d", c.name, ap.ChannelWidth, ap.MaxPhyRate, c.want, 287*c.want/20)
+		}
 	}
 }

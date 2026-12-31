@@ -258,3 +258,27 @@ func TestPowerSurveyOwnership(t *testing.T) {
 		t.Errorf("a stopped walk kept recording")
 	}
 }
+
+func TestPowerSurveyGapChargesBothSides(t *testing.T) {
+	s := newPowerSurvey("Mine", time.Now())
+	walk(s, 40, -30, -50, func(sig int) []AccessPoint { return []AccessPoint{surveyAP("", "a", "5GHz", 36, sig)} })
+	for range 3 {
+		s.record(nil, time.Now())
+	}
+	walk(s, 40, -55, -35, func(sig int) []AccessPoint { return []AccessPoint{surveyAP("", "b", "5GHz", 149, sig)} })
+	for _, bssid := range []string{"a", "b"} {
+		if r := onlyRadio(t, s, bssid); r.Verdict != powerGaps || r.MissedScans != 2 {
+			t.Errorf("%s: got %s with %d missed, want %s with 2", bssid, r.Verdict, r.MissedScans, powerGaps)
+		}
+	}
+}
+
+func TestPowerSurveyDeviceReadopted(t *testing.T) {
+	s := newPowerSurvey("Mine", time.Now())
+	for i, device := range []string{"d1", "d1", "d2", "d2"} {
+		s.record([]AccessPoint{surveyAP(device, "a", "5GHz", 36, -40-i)}, time.Now())
+	}
+	if got := s.status().Radios; len(got) != 1 || got[0].Samples != 4 {
+		t.Errorf("want one radio with 4 samples, got %+v", got)
+	}
+}

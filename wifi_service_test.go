@@ -73,3 +73,14 @@ func TestClientStatsFollowRoam(t *testing.T) {
 		t.Errorf("unreported retries must stay unknown, got %v / %v", s.TxRetries, s.RetryRate)
 	}
 }
+
+func TestClientStatsImproveOnFirstRate(t *testing.T) {
+	ws := &WiFiService{config: newLiveConfig(DefaultConfig())}
+	for _, rate := range []string{"", "20MHz", "80MHz HE-MCS 11 HE-NSS 2", "20MHz"} {
+		ws.updateClientStatsLocked("wlan0", map[string]string{"connected": "true", "bssid": "a", "signal": "-50"},
+			nil, map[string]string{"tx_bitrate_info": rate}, nil, "", "")
+	}
+	if s := ws.clientStats; s.WiFiStandard != "WiFi 6 (802.11ax)" || s.ChannelWidth != 80 || s.MIMOConfig != "2x2" {
+		t.Errorf("got %q, %d MHz, %q", s.WiFiStandard, s.ChannelWidth, s.MIMOConfig)
+	}
+}
