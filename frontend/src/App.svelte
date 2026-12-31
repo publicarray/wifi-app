@@ -1073,6 +1073,8 @@
     }
 
     .unifi-panel {
+        padding: 16px;
+        padding-bottom: 72px;
         overflow-y: auto;
         scrollbar-gutter: stable;
         -webkit-overflow-scrolling: touch;

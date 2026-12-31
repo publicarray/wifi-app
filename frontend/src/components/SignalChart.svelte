@@ -264,6 +264,7 @@
             ctx.textBaseline = "middle";
             const labels = [
                 { y: -40, text: "EXCELLENT", color: "rgba(74, 222, 128, 0.75)" },
+                { y: -55, text: "GOOD", color: "rgba(74, 222, 128, 0.75)" },
                 { y: -63.5, text: "FAIR", color: "rgba(251, 191, 36, 0.75)" },
                 { y: -71, text: "WEAK", color: "rgba(251, 191, 36, 0.85)" },
                 { y: -82, text: "POOR", color: "rgba(248, 113, 113, 0.85)" },
@@ -656,7 +657,7 @@
                 pointHoverRadius: 6,
                 pointBackgroundColor: baseColor,
                 tension: 0.25,
-                fill: "origin",
+                fill: "start",
                 showLine: true,
                 spanGaps: true,
                 order: 10,
@@ -693,7 +694,7 @@
                         pointHoverRadius: 6,
                         pointBackgroundColor: baseColor,
                         tension: 0.25,
-                        fill: "origin",
+                        fill: "start",
                         showLine: true,
                         spanGaps: true,
                         order: 10,

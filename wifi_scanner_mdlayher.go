@@ -399,6 +399,7 @@ func (s *WiFiScannerNL80211) GetLinkInfo(iface string) (map[string]string, error
 	info["bssid"] = station.HardwareAddr.String()
 	info["signal"] = fmt.Sprintf("%d", station.Signal)
 	info["signal_avg"] = fmt.Sprintf("%d", station.SignalAverage)
+	info["last_ack_signal"] = fmt.Sprintf("%d", station.LastACKSignal) // 0 = not reported
 	info["rx_bytes"] = fmt.Sprintf("%d", station.ReceivedBytes)
 	info["tx_bytes"] = fmt.Sprintf("%d", station.TransmittedBytes)
 	info["rx_packets"] = fmt.Sprintf("%d", station.ReceivedPackets)

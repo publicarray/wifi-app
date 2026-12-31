@@ -97,8 +97,16 @@
     let filterSecurityChip = "All";
     let showHidden = true;
 
+    // The AP a network row describes: the strongest one, because the row's
+    // channel and signal come from it too. Mixing in another AP's band or
+    // width produces impossible rows such as "2.4GHz, channel 149".
+    function leadAP(network) {
+        const aps = network?.accessPoints || [];
+        return aps.find((ap) => ap.bssid === network.bestSignalAP) || aps[0];
+    }
+
     function networkBand(network) {
-        const ap = network && network.accessPoints && network.accessPoints[0];
+        const ap = leadAP(network);
         if (ap && ap.band) return ap.band;
         if (!ap) return "";
         // Fallback: derive from frequency.
@@ -109,7 +117,7 @@
     }
 
     function networkChannelWidth(network) {
-        const ap = network && network.accessPoints && network.accessPoints[0];
+        const ap = leadAP(network);
         return ap && ap.channelWidth ? ap.channelWidth : 0;
     }
 
@@ -438,7 +446,7 @@
 
 
     function bssidVendorLine(network) {
-        const ap = network && network.accessPoints && network.accessPoints[0];
+        const ap = leadAP(network);
         if (!ap) return "";
         const parts = [ap.bssid];
         if (ap.vendor) parts.push(ap.vendor);
@@ -455,7 +463,7 @@
     }
 
     function networkBandWidth(network) {
-        const ap = network && network.accessPoints && network.accessPoints[0];
+        const ap = leadAP(network);
         const band = networkBand(network);
         const width = networkChannelWidth(network);
         if (!band) return "";
@@ -720,7 +728,7 @@ Network health and connection state.
                     {@const trendColor = sparklineColor(network.bestSignal)}
                     {@const isExpanded = expandedNetworks.has(key)}
                     {@const isHidden = !network.ssid || network.ssid === "<Hidden Network>"}
-                    {@const standard = network.accessPoints && network.accessPoints[0] ? network.accessPoints[0].wifiStandard : null}
+                    {@const standard = leadAP(network)?.wifiStandard}
                     {@const bars = signalBarCount(network.bestSignal)}
                     {@const barTone = signalBarTone(network.bestSignal)}
                     <tr
@@ -874,7 +882,7 @@ Network health and connection state.
                                                         {/if}
                                                     </div>
                                                     <div class="ap-header-sub mono">
-                                                        {ap.bssid}{#if ap.vendor} · {ap.vendor}{/if} · {ap.band || networkBand(network)}{#if ap.channel} channel {ap.channel}{/if}{#if ap.channelWidth} ({ap.channelWidth} MHz){/if}{#if ap.dfs}<span class="dfs-badge">DFS</span>{/if}{#if ap.unifiClientCount !== null && ap.unifiClientCount !== undefined} · {ap.unifiClientCount} clients (controller){/if}
+                                                        {ap.bssid}{#if ap.vendor}{" "}· {ap.vendor}{/if} · {ap.band || networkBand(network)}{#if ap.channel}{" "}channel {ap.channel}{/if}{#if ap.channelWidth}{" "}({ap.channelWidth} MHz){/if}{#if ap.dfs}<span class="dfs-badge">DFS</span>{/if}{#if ap.unifiClientCount !== null && ap.unifiClientCount !== undefined}{" "}· {ap.unifiClientCount} clients (controller){/if}
                                                     </div>
                                                 </div>
                                                 {#if apSp.last}
@@ -1570,7 +1578,8 @@ MSP ADVICE:
                                                     <span class="capability-label" title="OFDMA (Orthogonal Frequency-Division Multiple Access)
 WiFi 6 (802.11ax) feature that splits a channel into resource units (RUs) so the AP can serve multiple clients simultaneously in one transmission.
 • Downlink OFDMA: AP → many clients in parallel (mandatory for HE APs)
-• Uplink OFDMA: many clients → AP in parallel (HE MAC 'OFDMA RA Support' bit; optional, vendor-dependent)
+• Uplink OFDMA: many clients → AP in parallel (scheduled by the AP; beacons do not say whether it is enabled)
+• UL random access: clients may also send without being scheduled (advertised by the AP; optional, uncommon)
 • Reduces contention and per-packet overhead
 • Largest gains in dense, mixed-traffic networks
 • Distinct from MU-MIMO (spatial streams); modern WiFi 6 stacks combine both
@@ -1583,11 +1592,11 @@ COMPATIBILITY WARNINGS FOR MSP:
 • Buggy AP firmware can degrade throughput when OFDMA enabled — keep firmware current">
                                                         OFDMA
                                                     </span>
-                                                    <span class="value-pill {ap.ofdmaDownlink && ap.ofdmaUplink ? 'value-good' : ap.ofdmaDownlink ? 'value-warn' : 'value-unknown'}">
+                                                    <span class="value-pill {ap.ofdmaDownlink ? 'value-good' : 'value-unknown'}">
                                                         {ap.ofdmaDownlink && ap.ofdmaUplink
-                                                            ? "Downlink + Uplink"
+                                                            ? "Supported + UL random access"
                                                             : ap.ofdmaDownlink
-                                                                ? "Downlink only"
+                                                                ? "Supported"
                                                                 : "N/A"}
                                                     </span>
                                                 </div>
@@ -2876,7 +2885,7 @@ NOT RECOMMENDED FOR:
     }
 
     .qam-1024 {
-        color: #0066cc;
+        color: var(--accent);
         font-weight: 600;
     }
 

@@ -77,6 +77,32 @@ func TestMatchUniFiDevice_FourthOctetStride(t *testing.T) {
 	}
 }
 
+func TestMatchUniFiDevice_StrideWithRadioOffset(t *testing.T) {
+	// Real-world U6+ example: each radio has its own last octet (base+1 here)
+	// and each SSID steps the 4th octet, so both schemes apply at once.
+	devices := []UniFiDeviceInfo{{Name: "Studio", MAC: "58:d6:1f:af:14:29"}}
+	for _, bssid := range []string{
+		"58:d6:1f:af:14:2a",
+		"5a:d6:1f:9f:14:2a",
+		"5a:d6:1f:bf:14:2a",
+		"5a:d6:1f:cf:14:2a",
+		"5a:d6:1f:1f:14:2a",
+	} {
+		if got, ok := matchUniFiDevice(devices, bssid); !ok || got.Name != "Studio" {
+			t.Errorf("bssid %s: got %q ok=%v, want Studio", bssid, got.Name, ok)
+		}
+	}
+	if got, ok := matchUniFiDevice(devices, "5a:d6:1f:bf:14:2d"); ok {
+		t.Errorf("last octet too far from the base matched %+v", got)
+	}
+
+	// Two units one apart: the exact last octet wins at any stride.
+	devices = append(devices, UniFiDeviceInfo{Name: "Next", MAC: "58:d6:1f:af:14:2a"})
+	if got, ok := matchUniFiDevice(devices, "5a:d6:1f:1f:14:2a"); !ok || got.Name != "Next" {
+		t.Errorf("got %q ok=%v, want Next", got.Name, ok)
+	}
+}
+
 func TestMatchUniFiDevice_LastOctetPreferredOverStride(t *testing.T) {
 	// A BSSID one-off the last octet of device A is a closer derivation than
 	// a 0x10 4th-octet stride from device B — A must win, not tie.

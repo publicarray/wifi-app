@@ -181,7 +181,7 @@
                      speed only, never a wired/mesh claim. -->
                 {#if d.uplinkName || d.uplinkPortSpeedMbps > 0}
                     <span class="tag uplink" title="Uplink topology (parent device and port link speed)">
-                        ↑ {d.uplinkName || "?"}{#if d.uplinkPortSpeedMbps > 0} · {fmtLinkSpeed(d.uplinkPortSpeedMbps)} port{/if}
+                        ↑ {d.uplinkName || "?"}{#if d.uplinkPortSpeedMbps > 0}{" "}· {fmtLinkSpeed(d.uplinkPortSpeedMbps)} port{/if}
                     </span>
                 {/if}
 
@@ -279,7 +279,7 @@
                                             {#if c.guest}<span class="cflag guest" title="Guest-network client">guest</span>{/if}
                                         </td>
                                         <td class="muted-cell">
-                                            {c.vendor || "—"}
+                                            {c.randomized ? "Private address" : c.vendor || "—"}
                                             {#if c.randomized}<span class="cflag rnd" title="Locally-administered (randomized/private) MAC — rotates, won't map to a real vendor">rnd</span>{/if}
                                         </td>
                                         <td class="mono muted-cell">{c.mac}</td>

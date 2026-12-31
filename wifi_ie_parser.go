@@ -54,7 +54,7 @@ func dispatchElement(id byte, body []byte, ap *AccessPoint) {
 		parseCountryIE(body, ap)
 	case 11:
 		parseBSSLoad(body, ap)
-	case 38:
+	case 35:
 		parseTPCReport(body, ap)
 	case 45:
 		parseHTCapabilities(body, ap)
@@ -478,7 +478,7 @@ func parseEHTMaxMCS(data []byte) int {
 }
 
 func parseTPCReport(data []byte, ap *AccessPoint) {
-	// TPC Report IE (ID 38): TX Power (1 byte) + Link Margin (1 byte).
+	// TPC Report IE (ID 35): TX Power (1 byte) + Link Margin (1 byte).
 	if len(data) < 2 {
 		return
 	}

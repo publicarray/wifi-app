@@ -290,3 +290,14 @@ func TestParseInformationElements_SpatialReuse(t *testing.T) {
 		}
 	}
 }
+
+func TestParseInformationElements_TPCReport(t *testing.T) {
+	var ap AccessPoint
+	parseInformationElements(concatIEs(
+		buildIE(35, []byte{22, 0}),      // TPC Report: 22 dBm
+		buildIE(38, []byte{1, 0, 5, 7}), // Measurement Request, not TX power
+	), &ap)
+	if ap.TxPower != 22 {
+		t.Errorf("TxPower = %d, want 22", ap.TxPower)
+	}
+}

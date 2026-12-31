@@ -54,7 +54,7 @@ type AccessPoint struct {
 	WiFiStandard   string `json:"wifiStandard"`   // Dominant WiFi standard (e.g. WiFi 6 (802.11ax))
 	Beamforming    bool   `json:"beamforming"`    // Transmit beamforming support
 	OFDMADownlink  bool   `json:"ofdmaDownlink"`  // OFDMA downlink support (WiFi 6+, implicit when HE)
-	OFDMAUplink    bool   `json:"ofdmaUplink"`    // OFDMA uplink (HE MAC OFDMA RA Support bit)
+	OFDMAUplink    bool   `json:"ofdmaUplink"`    // AP offers uplink OFDMA random access (HE MAC OFDMA RA Support bit)
 	MLO            bool   `json:"mlo"`            // Multi-Link Operation (WiFi 7) — Basic Multi-Link Element (ext-ID 107) present
 	// Network management
 	QoSSupport  bool   `json:"qosSupport"`  // WMM/QoS support

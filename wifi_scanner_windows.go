@@ -786,11 +786,8 @@ func (s *windowsScanner) GetStationStats(iface string) (map[string]string, error
 	}
 
 	s.applyTrafficStats(iface, result, stats)
-	if stats != nil {
-		result["last_ack_signal"] = fmt.Sprintf("%d", info.Signal)
-	} else {
-		result["last_ack_signal"] = "0"
-	}
+	// Windows does not expose the ACK signal; 0 means "not reported".
+	result["last_ack_signal"] = "0"
 
 	return result, nil
 }

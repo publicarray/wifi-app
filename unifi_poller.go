@@ -837,10 +837,14 @@ func uniFiBSSIDScore(dev, bssid [6]int) int {
 	if d3 == 0 && d4 == 0 && d5 <= maxLastOctetDelta {
 		return d5
 	}
-	// 4th-octet stride scheme: octets 5-6 identical, 4th octet stepped in
-	// 0x10 increments (low nibble preserved), up to 7 SSIDs out.
-	if d4 == 0 && d5 == 0 && d3 != 0 && d3 <= 0x70 && d3%0x10 == 0 {
-		return 16 + d3/0x10
+	// 4th-octet stride scheme: octet 5 identical, 4th octet stepped in 0x10
+	// increments (low nibble preserved), up to 7 SSIDs out. Some APs also give
+	// each radio its own last octet, so allow a small delta there. The last
+	// octet dominates the score: it tells neighbouring units apart, while the
+	// stride only counts SSIDs.
+	const maxStrideLastOctetDelta = 3
+	if d4 == 0 && d5 <= maxStrideLastOctetDelta && d3 != 0 && d3 <= 0x70 && d3%0x10 == 0 {
+		return 16 + 8*d5 + d3/0x10
 	}
 	return -1
 }
