@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 )
 
 func TestSignalToQuality(t *testing.T) {
@@ -300,6 +301,45 @@ func TestNormalizeToken(t *testing.T) {
 	for _, c := range cases {
 		if got := normalizeToken(c.in); got != c.want {
 			t.Errorf("normalizeToken(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestMinStreams(t *testing.T) {
+	cases := []struct {
+		rate   float64
+		width  int
+		prefix string
+		want   int
+	}{
+		{866.7, 80, "VHT", 2},
+		{433.3, 80, "VHT", 1},
+		{1201, 80, "HE", 2},
+		{516, 40, "HE", 2},
+		{300, 40, "HT", 2},
+		{144.4, 20, "HT", 2},
+		{2882, 160, "EHT", 2},
+		{6, 80, "HE", 1},
+		{0, 80, "HE", 0},
+		{866.7, 0, "VHT", 0},
+		{54, 20, "", 0},
+	}
+	for _, c := range cases {
+		if got := minStreams(c.rate, c.width, c.prefix); got != c.want {
+			t.Errorf("minStreams(%v, %d, %q) = %d, want %d", c.rate, c.width, c.prefix, got, c.want)
+		}
+	}
+}
+
+func TestFiletimeToLastSeen(t *testing.T) {
+	now := time.Date(2026, 12, 31, 3, 0, 0, 0, time.UTC)
+	filetime := func(at time.Time) uint64 { return uint64(at.UnixNano()/100) + 116444736000000000 }
+	if got := filetimeToLastSeen(filetime(now.Add(-7*time.Second)), now); !got.Equal(now.Add(-7 * time.Second)) {
+		t.Errorf("got %v, want 7 s before now", got)
+	}
+	for _, bad := range []uint64{0, 12345, ^uint64(0), filetime(now.Add(time.Hour)), filetime(now.Add(-time.Hour))} {
+		if got := filetimeToLastSeen(bad, now); !got.Equal(now) {
+			t.Errorf("filetime %d: got %v, want now", bad, got)
 		}
 	}
 }

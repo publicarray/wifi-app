@@ -610,6 +610,11 @@ func (ws *WiFiService) updateClientStatsLocked(iface string, linkInfo map[string
 		return nil
 	}
 
+	if ws.clientStats.BSSID != linkInfo["bssid"] {
+		// Some values below are only filled in when still unknown. They
+		// belong to the previous AP, so start over.
+		ws.clientStats = ClientStats{}
+	}
 	ws.clientStats.Connected = true
 	ws.clientStats.Interface = iface
 	ws.clientStats.SSID = linkInfo["ssid"]
@@ -700,14 +705,15 @@ func (ws *WiFiService) updateClientStatsLocked(iface string, linkInfo map[string
 		}
 
 		if txRetries, err := strconv.ParseUint(stationStats["tx_retries"], 10, 64); err == nil {
-			ws.clientStats.TxRetries = txRetries
+			ws.clientStats.TxRetries = &txRetries
 		}
 		if txFailed, err := strconv.ParseUint(stationStats["tx_failed"], 10, 64); err == nil {
-			ws.clientStats.TxFailed = txFailed
+			ws.clientStats.TxFailed = &txFailed
 		}
 
-		if ws.clientStats.TxPackets > 0 {
-			ws.clientStats.RetryRate = (float64(ws.clientStats.TxRetries) / float64(ws.clientStats.TxPackets)) * 100
+		if ws.clientStats.TxRetries != nil && ws.clientStats.TxPackets > 0 {
+			rate := float64(*ws.clientStats.TxRetries) / float64(ws.clientStats.TxPackets) * 100
+			ws.clientStats.RetryRate = &rate
 		}
 
 		if connectedTime, err := strconv.Atoi(stationStats["connected_time"]); err == nil {

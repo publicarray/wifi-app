@@ -482,7 +482,7 @@
                                     class="bar-fill tone-{retryTone(
                                         clientStats.retryRate,
                                     )}"
-                                    style="width: {clientStats.retryRate}%"
+                                    style="width: {isNumber(clientStats.retryRate) ? Math.min(100, clientStats.retryRate) : 0}%"
                                 ></div>
                             </div>
                         </div>

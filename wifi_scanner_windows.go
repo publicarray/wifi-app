@@ -229,6 +229,37 @@ type windowsScanner struct {
 	baselineStats   map[string]trafficStats
 	connectionStart map[string]time.Time
 	parser          *windowsParser
+
+	lastBSS       map[string]bssInfo // by BSSID, from the latest scan; guarded by mu
+	lastScanStart time.Time          // only touched by the scan goroutine
+	prevScanStart time.Time
+}
+
+type bssInfo struct {
+	frequency, width int
+}
+
+// LastScanStart returns the time since which every audible AP must have been
+// heard again. WlanScan is asynchronous, so the list belongs to the previous
+// request, and drivers get up to 4 s to finish one. Zero until there is one.
+func (s *windowsScanner) LastScanStart() time.Time {
+	if s.prevScanStart.IsZero() {
+		return time.Time{}
+	}
+	if limit := s.lastScanStart.Add(-windowsScanWindow); s.prevScanStart.After(limit) {
+		return limit
+	}
+	return s.prevScanStart
+}
+
+const windowsScanWindow = 8 * time.Second
+
+// wlanError turns a WLAN API status into an error a user can act on.
+func wlanError(call string, ret uintptr) error {
+	if ret == uintptr(windows.ERROR_ACCESS_DENIED) {
+		return fmt.Errorf("Windows blocked access to WiFi information: turn on Location, and let desktop apps use it, in Settings > Privacy & security > Location")
+	}
+	return fmt.Errorf("%s failed with error: %d", call, ret)
 }
 
 type windowsParser struct {
@@ -364,6 +395,7 @@ func (s *windowsScanner) ScanNetworks(iface string) ([]AccessPoint, error) {
 		return nil, fmt.Errorf("invalid interface: %w", err)
 	}
 
+	scanStart := time.Now()
 	ret, _, _ := wlanScan.Call(
 		s.clientHandle,
 		uintptr(unsafe.Pointer(&guid)),
@@ -374,6 +406,8 @@ func (s *windowsScanner) ScanNetworks(iface string) ([]AccessPoint, error) {
 
 	if ret != 0 {
 		slog.Warn("WlanScan failed", "ret", ret)
+	} else {
+		s.prevScanStart, s.lastScanStart = s.lastScanStart, scanStart
 	}
 
 	// WlanScan is asynchronous and typically takes ~4 s to sweep all channels;
@@ -396,7 +430,7 @@ func (s *windowsScanner) ScanNetworks(iface string) ([]AccessPoint, error) {
 	)
 
 	if ret != 0 {
-		return nil, fmt.Errorf("WlanGetNetworkBssList failed with error: %d", ret)
+		return nil, wlanError("WlanGetNetworkBssList", ret)
 	}
 
 	if bssList == nil {
@@ -410,6 +444,7 @@ func (s *windowsScanner) ScanNetworks(iface string) ([]AccessPoint, error) {
 	}
 
 	aps := make([]AccessPoint, 0, bssList.NumberOfItems)
+	seen := make(map[string]bssInfo, bssList.NumberOfItems)
 	entrySize := unsafe.Sizeof(WLAN_BSS_ENTRY{})
 
 	for i := uint32(0); i < bssList.NumberOfItems; i++ {
@@ -417,7 +452,11 @@ func (s *windowsScanner) ScanNetworks(iface string) ([]AccessPoint, error) {
 		entry := (*WLAN_BSS_ENTRY)(entryPtr)
 		ap := s.parser.bssEntryToAccessPoint(entry)
 		aps = append(aps, ap)
+		seen[ap.BSSID] = bssInfo{frequency: ap.Frequency, width: ap.ChannelWidth}
 	}
+	s.mu.Lock()
+	s.lastBSS = seen
+	s.mu.Unlock()
 
 	return aps, nil
 }
@@ -454,7 +493,7 @@ func (p *windowsParser) bssEntryToAccessPoint(entry *WLAN_BSS_ENTRY) AccessPoint
 		SignalQuality: signalQuality,
 		Security:      security,
 		Band:          band,
-		LastSeen:      time.Now(),
+		LastSeen:      filetimeToLastSeen(entry.HostTimestamp, time.Now()),
 		Capabilities:  []string{wifiStandard},
 		BeaconInt:     int(entry.BeaconPeriod),
 		DFS:           isDFSChannel(channel),
@@ -521,52 +560,21 @@ func (s *windowsScanner) GetConnectionInfo(iface string) (ConnectionInfo, error)
 
 	frequency := channelToFrequency(channel)
 
-	// Derive channel width and MIMO from rates since Windows WLAN API
-	// doesn't expose these directly in association attributes.
-	channelWidth := 20
-	mimoConfig := "1x1"
-	if assoc.RxRate > 0 || assoc.TxRate > 0 {
-		maxRate := assoc.RxRate
-		if assoc.TxRate > maxRate {
-			maxRate = assoc.TxRate
-		}
-		maxRateKbps := float64(maxRate) * 500
-
-		// Derive channel width from rate using known rate tables.
-		switch assoc.Dot11PhyType {
-		case dot11PhyTypeHe, dot11PhyTypeEht:
-			// WiFi 6/7: 160MHz if rate > 600 Mbps, else 80MHz if > 287 Mbps
-			if maxRateKbps >= 600*1000 {
-				channelWidth = 160
-			} else if maxRateKbps >= 287*1000 {
-				channelWidth = 80
-			}
-		case dot11PhyTypeVht:
-			// WiFi 5: 160MHz if rate > 866 Mbps, 80MHz if > 433 Mbps
-			if maxRateKbps >= 866*1000 {
-				channelWidth = 160
-			} else if maxRateKbps >= 433*1000 {
-				channelWidth = 80
-			}
-		case dot11PhyTypeHt:
-			// WiFi 4: 40MHz if rate > 150 Mbps
-			if maxRateKbps >= 150*1000 {
-				channelWidth = 40
-			}
-		}
-
-		// Derive MIMO config (NSS) from rates using rate tables.
-		wifiStd := phyTypeToStandard(assoc.Dot11PhyType)
-		_, nss := rateToMCSNSS(maxRateKbps, wifiStd)
-		if nss > 0 {
-			mimoConfig = fmt.Sprintf("%dx%d", nss, nss)
-		}
+	// The association attributes carry neither, but the BSS list does. The
+	// channel number alone is ambiguous: 6 GHz reuses 2.4 and 5 GHz numbers.
+	bssid := formatMACAddress(assoc.Dot11BSSID)
+	s.mu.Lock()
+	bss := s.lastBSS[bssid]
+	s.mu.Unlock()
+	if bss.frequency != 0 {
+		frequency = bss.frequency
+		channel = frequencyToChannel(frequency)
 	}
 
 	info := ConnectionInfo{
 		Connected:    true,
 		SSID:         formatSSID(assoc.Dot11SSID),
-		BSSID:        formatMACAddress(assoc.Dot11BSSID),
+		BSSID:        bssid,
 		Channel:      channel,
 		Frequency:    frequency,
 		Signal:       int(rssi),
@@ -574,8 +582,7 @@ func (s *windowsScanner) GetConnectionInfo(iface string) (ConnectionInfo, error)
 		RxBitrate:    float64(assoc.RxRate) / 1000.0,
 		TxBitrate:    float64(assoc.TxRate) / 1000.0,
 		WiFiStandard: phyTypeToStandard(assoc.Dot11PhyType),
-		ChannelWidth: channelWidth,
-		MIMOConfig:   mimoConfig,
+		ChannelWidth: bss.width,
 	}
 
 	return info, nil
@@ -647,6 +654,8 @@ func (s *windowsScanner) getInterfaceStats(guid windows.GUID) (*MIB_IF_ROW2, err
 
 // applyTrafficStats fills the traffic-derived keys on result from the
 // interface counters, establishing per-interface baselines on first sight.
+// WiFi retries are not among them: the interface's discard and error counters
+// measure something else, so those keys stay absent ("not reported").
 // Deltas are saturating: adapter counters can reset (driver restart,
 // sleep/resume) and must not wrap to huge values. Writes zero values when
 // stats is nil so consumers always see the keys.
@@ -656,10 +665,7 @@ func (s *windowsScanner) applyTrafficStats(iface string, result map[string]strin
 		result["tx_bytes"] = "0"
 		result["rx_packets"] = "0"
 		result["tx_packets"] = "0"
-		result["tx_retries"] = "0"
-		result["tx_failed"] = "0"
 		result["connected_time"] = "0"
-		result["retry_rate"] = "0.00"
 		return
 	}
 
@@ -694,10 +700,7 @@ func (s *windowsScanner) applyTrafficStats(iface string, result map[string]strin
 	result["tx_bytes"] = fmt.Sprintf("%d", txBytes)
 	result["rx_packets"] = fmt.Sprintf("%d", rxPackets)
 	result["tx_packets"] = fmt.Sprintf("%d", txPackets)
-	result["tx_retries"] = fmt.Sprintf("%d", stats.OutDiscards)
-	result["tx_failed"] = fmt.Sprintf("%d", stats.OutErrors)
 	result["connected_time"] = fmt.Sprintf("%d", connectedTime)
-	result["retry_rate"] = fmt.Sprintf("%.2f", calculateRetryRate(stats.OutDiscards, txPackets))
 }
 
 // clearBaselines drops the traffic baseline and connection-start markers for
@@ -735,7 +738,7 @@ func (s *windowsScanner) GetLinkInfo(iface string) (map[string]string, error) {
 		"signal_avg":      fmt.Sprintf("%d", info.SignalAvg),
 		"rx_bitrate":      fmt.Sprintf("%.1f", info.RxBitrate),
 		"tx_bitrate":      fmt.Sprintf("%.1f", info.TxBitrate),
-		"wifi_standard":   info.WiFiStandard,
+		"channel_width":   fmt.Sprintf("%d", info.ChannelWidth),
 		"tx_bitrate_info": formatRateInfoFromAssoc(info),
 		"rx_bitrate_info": formatRateInfoFromAssoc(info),
 	}
@@ -949,132 +952,34 @@ func phyTypeToStandard(phyType uint32) string {
 	}
 }
 
-func calculateRetryRate(retries, totalPackets uint64) float64 {
-	if totalPackets == 0 {
-		return 0.0
-	}
-	rate := float64(retries) / float64(totalPackets) * 100.0
-	if rate > 100.0 {
-		rate = 100.0
-	}
-	return rate
-}
-
-// formatRateInfoFromAssoc synthesizes a rate info string compatible with
-// parseBitrateInfo (wifi_utils.go). The Windows WLAN API exposes the phy type
-// and negotiated rate but not MCS index or spatial stream count directly, so
-// we derive them from the rate value.
+// formatRateInfoFromAssoc synthesizes a rate info string for parseBitrateInfo
+// (wifi_utils.go). Windows exposes the PHY type and rate but no MCS or stream
+// count; the streams are the fewest that can carry the rate.
 func formatRateInfoFromAssoc(info ConnectionInfo) string {
-	slog.Debug("wifi_scanner_windows: formatRateInfoFromAssoc",
-		"wifiStandard", info.WiFiStandard,
-		"rxBitrate", info.RxBitrate,
-		"txBitrate", info.TxBitrate,
-		"channelWidth", info.ChannelWidth)
-
 	var prefix string
-	switch {
-	case info.WiFiStandard == "802.11ax":
+	switch info.WiFiStandard {
+	case "802.11be":
+		prefix = "EHT"
+	case "802.11ax":
 		prefix = "HE"
-	case info.WiFiStandard == "802.11ac":
+	case "802.11ac":
 		prefix = "VHT"
-	case info.WiFiStandard == "802.11n":
+	case "802.11n":
 		prefix = "HT"
-	case info.WiFiStandard == "802.11a", info.WiFiStandard == "802.11g", info.WiFiStandard == "802.11b":
-		prefix = ""
 	default:
-		prefix = ""
-		slog.Warn("wifi_scanner_windows: unknown WiFi standard", "standard", info.WiFiStandard)
+		return "legacy"
 	}
 
-	var mcsIndex, nss int
-	if info.RxBitrate > 0 {
-		mcsIndex, nss = rateToMCSNSS(info.RxBitrate*1000, info.WiFiStandard)
-	}
-
-	var parts []string
-	if info.ChannelWidth > 20 {
+	parts := []string{prefix}
+	if info.ChannelWidth > 0 {
 		parts = append(parts, fmt.Sprintf("%dMHz", info.ChannelWidth))
 	}
-	if prefix != "" && mcsIndex >= 0 {
-		parts = append(parts, fmt.Sprintf("%s-MCS %d", prefix, mcsIndex))
-		if nss > 0 && prefix != "HT" {
+	if nss := minStreams(max(info.RxBitrate, info.TxBitrate), info.ChannelWidth, prefix); nss > 0 {
+		if prefix == "HT" {
+			parts = append(parts, fmt.Sprintf("HT-MCS %d", (nss-1)*8)) // HT encodes streams in the MCS
+		} else {
 			parts = append(parts, fmt.Sprintf("%s-NSS %d", prefix, nss))
 		}
 	}
-
-	result := strings.Join(parts, " ")
-	slog.Debug("wifi_scanner_windows: formatRateInfoFromAssoc result", "result", result)
-	return result
-}
-
-// rateToMCSNSS derives approximate MCS index and NSS from a rate in Kbps.
-// The Windows WLAN API reports rates in 500 Kbps units. For a given WiFi
-// standard and rate, we can estimate the MCS and NSS.
-func rateToMCSNSS(rateKbps float64, wifiStandard string) (mcsIndex, nss int) {
-	switch wifiStandard {
-	case "802.11ax":
-		baseRate := 287.0
-		if rateKbps >= 1201*1000 {
-			baseRate = 1201.0
-		}
-		if rateKbps >= 600*1000 && rateKbps < 1201*1000 {
-			baseRate = 600.0
-		}
-		nss = 1
-		for rateKbps >= baseRate*float64(nss)*1000 && nss < 8 {
-			nss++
-		}
-		if nss > 1 {
-			nss--
-		}
-		ratePerStream := baseRate * float64(nss) * 1000
-		mcsIndex = int((rateKbps / ratePerStream))
-		if mcsIndex > 11 {
-			mcsIndex = 11
-		}
-		if mcsIndex < 0 {
-			mcsIndex = 0
-		}
-	case "802.11ac":
-		baseRate := 433.5
-		if rateKbps >= 867*1000 {
-			baseRate = 867.0
-		}
-		nss = 1
-		for rateKbps >= baseRate*float64(nss)*1000 && nss < 8 {
-			nss++
-		}
-		if nss > 1 {
-			nss--
-		}
-		ratePerStream := baseRate * float64(nss) * 1000
-		mcsIndex = int((rateKbps / ratePerStream))
-		if mcsIndex > 9 {
-			mcsIndex = 9
-		}
-		if mcsIndex < 0 {
-			mcsIndex = 0
-		}
-	case "802.11n":
-		baseRate := 72.0
-		if rateKbps >= 150*1000 {
-			baseRate = 150.0
-		}
-		nss = 1
-		for rateKbps >= baseRate*float64(nss)*1000 && nss < 4 {
-			nss++
-		}
-		if nss > 1 {
-			nss--
-		}
-		ratePerStream := baseRate * float64(nss) * 1000
-		mcsIndex = int((rateKbps / ratePerStream))
-		if mcsIndex > 7 {
-			mcsIndex = 7
-		}
-		if mcsIndex < 0 {
-			mcsIndex = 0
-		}
-	}
-	return mcsIndex, nss
+	return strings.Join(parts, " ")
 }

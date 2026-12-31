@@ -50,3 +50,26 @@ func TestStickyClient(t *testing.T) {
 		t.Error("good signal must not be sticky")
 	}
 }
+
+func TestClientStatsFollowRoam(t *testing.T) {
+	ws := &WiFiService{config: newLiveConfig(DefaultConfig())}
+	update := func(bssid, freq, rate string, station map[string]string) {
+		station["tx_bitrate_info"] = rate
+		station["tx_packets"] = "200"
+		ws.updateClientStatsLocked("wlan0", map[string]string{
+			"connected": "true", "ssid": "Mine", "bssid": bssid, "frequency": freq, "signal": "-50",
+		}, nil, station, nil, "", "")
+	}
+	update("a", "5180", "HE-MCS 9 80MHz HE-NSS 2", map[string]string{"tx_retries": "10"})
+	if ws.clientStats.RetryRate == nil || *ws.clientStats.RetryRate != 5 {
+		t.Errorf("retry rate = %v, want 5", ws.clientStats.RetryRate)
+	}
+	update("b", "2412", "HT-MCS 7 20MHz", map[string]string{})
+	s := ws.clientStats
+	if s.ChannelWidth != 20 || s.Channel != 1 || s.WiFiStandard != "WiFi 4 (802.11n)" || s.MIMOConfig != "1x1" {
+		t.Errorf("stats still describe the previous AP: %+v", s)
+	}
+	if s.TxRetries != nil || s.RetryRate != nil {
+		t.Errorf("unreported retries must stay unknown, got %v / %v", s.TxRetries, s.RetryRate)
+	}
+}

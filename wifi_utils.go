@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // WiFi frequency ranges and channel constants
@@ -420,6 +421,46 @@ func estimateMaxPhyRate(ap *AccessPoint) int {
 		return 0
 	}
 	return perStream * streams
+}
+
+// minStreams returns the fewest spatial streams that can carry rateMbps on the
+// given width, or 0 when it can't be told. prefix is HT, VHT, HE or EHT.
+func minStreams(rateMbps float64, width int, prefix string) int {
+	if rateMbps <= 0 || width <= 0 {
+		return 0
+	}
+	var perStream float64
+	switch prefix {
+	case "HT":
+		perStream = float64(basePhyRateHT(width))
+	case "VHT":
+		perStream = float64(basePhyRateVHT(width))
+	case "HE":
+		perStream = float64(basePhyRateHE(width))
+	case "EHT":
+		perStream = float64(basePhyRateHE(width)) * 1.2 // 4096-QAM
+	default:
+		return 0
+	}
+	streams := int(math.Ceil(rateMbps / (perStream * 1.01))) // the table is rounded
+	if streams > 8 {
+		return 0 // e.g. a WiFi 7 rate summed over several links
+	}
+	return streams
+}
+
+// filetimeToLastSeen converts a Windows FILETIME (100 ns since 1601). Drivers
+// that don't fill it in properly yield now.
+func filetimeToLastSeen(filetime uint64, now time.Time) time.Time {
+	const unixEpoch = 116444736000000000
+	if filetime <= unixEpoch || filetime > math.MaxInt64 {
+		return now
+	}
+	seen := time.UnixMicro(int64(filetime-unixEpoch) / 10)
+	if age := now.Sub(seen); age < 0 || age > 10*time.Minute {
+		return now
+	}
+	return seen
 }
 
 func basePhyRateHT(width int) int {

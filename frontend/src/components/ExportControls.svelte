@@ -1303,7 +1303,7 @@
                     </div>
                     <div class="kpi">
                         <div class="kpi-label">Retries</div>
-                        <div class="kpi-value ${typeof stats.retryRate === "number" && stats.retryRate < 5 ? "ok" : stats.retryRate < 10 ? "warn" : "bad"}">${fmtPercent(stats.retryRate)}</div>
+                        <div class="kpi-value ${typeof stats.retryRate !== "number" ? "" : stats.retryRate < 5 ? "ok" : stats.retryRate < 10 ? "warn" : "bad"}">${fmtPercent(stats.retryRate)}</div>
                         <div class="kpi-sub">last 60 s</div>
                     </div>
                     <div class="kpi">

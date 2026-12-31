@@ -303,9 +303,9 @@ export namespace main {
 	    rxBytes: number;
 	    txPackets: number;
 	    rxPackets: number;
-	    txRetries: number;
-	    txFailed: number;
-	    retryRate: number;
+	    txRetries?: number;
+	    txFailed?: number;
+	    retryRate?: number;
 	    connectedTime: number;
 	    lastAckSignal: number;
 	    signalHistory: SignalDataPoint[];

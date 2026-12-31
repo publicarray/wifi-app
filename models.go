@@ -152,9 +152,9 @@ type ClientStats struct {
 	RxBytes        uint64            `json:"rxBytes"`
 	TxPackets      uint64            `json:"txPackets"`
 	RxPackets      uint64            `json:"rxPackets"`
-	TxRetries      uint64            `json:"txRetries"`
-	TxFailed       uint64            `json:"txFailed"`
-	RetryRate      float64           `json:"retryRate"`      // Retry rate percentage
+	TxRetries      *uint64           `json:"txRetries"`      // nil when the platform doesn't report it
+	TxFailed       *uint64           `json:"txFailed"`       // nil when the platform doesn't report it
+	RetryRate      *float64          `json:"retryRate"`      // Retry rate percentage; nil without TxRetries
 	ConnectedTime  int               `json:"connectedTime"`  // Connection duration in seconds
 	LastAckSignal  int               `json:"lastAckSignal"`  // Last ACK signal in dBm
 	SignalHistory  []SignalDataPoint `json:"signalHistory"`  // Signal over time
