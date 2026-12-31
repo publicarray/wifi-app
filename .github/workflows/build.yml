@@ -57,10 +57,10 @@ jobs:
         run: go test -tags "${LINUX_WAILS_TAGS}" -race -count=1 ./...
 
       - name: Install staticcheck
-        # Installed fresh per-run rather than pinned: staticcheck releases
-        # follow Go releases closely and an out-of-date binary fails to read
-        # newer Go .a files. Bump go/toolchain in go.mod to bump the toolchain.
-        run: go install honnef.co/go/tools/cmd/staticcheck@latest
+        # Pinned so a new release can't break CI by requiring a newer Go.
+        # Bump it together with go/toolchain in go.mod: a staticcheck older
+        # than the Go toolchain fails to read its export data.
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
       - name: staticcheck
         run: $(go env GOPATH)/bin/staticcheck -tags "${LINUX_WAILS_TAGS}" ./...
