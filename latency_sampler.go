@@ -443,7 +443,13 @@ func (s *LatencySampler) probeTCP(ctx context.Context, t *probeTarget) (float64,
 	defer cancel()
 
 	start := time.Now()
-	conn, err := dialer.DialContext(probeCtx, "tcp4", addr)
+	// Stay on IPv4 when the target has an IPv4 address (that is the address
+	// shown in the UI); otherwise allow IPv6-only hosts.
+	network := "tcp4"
+	if t.ip == nil {
+		network = "tcp"
+	}
+	conn, err := dialer.DialContext(probeCtx, network, addr)
 	if err != nil {
 		return 0, err
 	}

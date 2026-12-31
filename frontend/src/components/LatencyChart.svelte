@@ -199,6 +199,11 @@
         return v.toFixed(1);
     }
 
+    // With no successful probe the backend's RTT figures are 0, not measured.
+    function hasRtt(w) {
+        return w.samples > 0 && w.lossPercent < 100;
+    }
+
     function windowLabel(w) {
         if (w.windowSeconds >= 60) return `${w.windowSeconds / 60}m`;
         return `${w.windowSeconds}s`;
@@ -255,25 +260,25 @@
                                     <div class="metric-label">{windowLabel(w)}</div>
                                     <div class="metric-values">
                                         <span
-                                            class="avg {latencyClass(w.avgMs)}"
+                                            class="avg {hasRtt(w) ? latencyClass(w.avgMs) : ''}"
                                             title="Average RTT"
                                         >
-                                            {fmt(w.avgMs)} <small>ms</small>
+                                            {hasRtt(w) ? fmt(w.avgMs) : "—"} <small>ms</small>
                                         </span>
                                         <span class="minmax" title="Min / Max RTT">
-                                            {fmt(w.minMs)}–{fmt(w.maxMs)}
+                                            {hasRtt(w) ? `${fmt(w.minMs)}–${fmt(w.maxMs)}` : "—"}
                                         </span>
                                         <span
                                             class="jitter"
                                             title="Stddev (jitter)"
                                         >
-                                            ± {fmt(w.stddevMs)}
+                                            ± {hasRtt(w) ? fmt(w.stddevMs) : "—"}
                                         </span>
                                         <span
                                             class="loss {lossClass(w.lossPercent)}"
                                             title="Loss %"
                                         >
-                                            {fmt(w.lossPercent)}% loss
+                                            {w.samples > 0 ? fmt(w.lossPercent) : "—"}% loss
                                         </span>
                                     </div>
                                 </div>

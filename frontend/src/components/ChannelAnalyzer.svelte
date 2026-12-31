@@ -232,7 +232,7 @@
     // ── Spectrum SVG geometry ─────────────────────────────────
     let spectrumWidth = 900;
     let spectrumWrapper;
-    const SPECTRUM_HEIGHT = 260;
+    const SPECTRUM_HEIGHT = 240;
     const SPECTRUM_PAD = { top: 32, right: 16, bottom: 30, left: 44 };
     const SPECTRUM_Y_TICKS = [-40, -50, -60, -70, -80];
     const SPECTRUM_Y_MIN = -90;
@@ -511,6 +511,9 @@
                 {@const innerH =
                     SPECTRUM_HEIGHT - SPECTRUM_PAD.top - SPECTRUM_PAD.bottom}
                 {@const tickW = spectrumWidthPx(20)}
+                <!-- Click areas are one channel step wide; any wider and they
+                     overlap, so a click lands on a neighbouring channel. -->
+                {@const hitW = spectrumWidthPx(bandDef.stepMHz)}
                 {@const primaryW = spectrumWidthPx(20)}
                 {@const baseY = SPECTRUM_PAD.top + innerH}
                 <svg
@@ -518,7 +521,6 @@
                     width={spectrumWidth}
                     height={SPECTRUM_HEIGHT}
                     viewBox={`0 0 ${spectrumWidth} ${SPECTRUM_HEIGHT}`}
-                    preserveAspectRatio="none"
                 >
                     {#each SPECTRUM_Y_TICKS as tick}
                         <line
@@ -694,9 +696,9 @@
                             style="cursor: pointer"
                         >
                             <rect
-                                x={x - tickW / 2}
+                                x={x - hitW / 2}
                                 y={SPECTRUM_PAD.top}
-                                width={tickW}
+                                width={hitW}
                                 height={innerH + 18}
                                 fill="transparent"
                             />
@@ -1135,7 +1137,7 @@
     .spectrum-svg {
         display: block;
         width: 100%;
-        height: 240px;
+        height: auto; /* follows the viewBox, so nothing is stretched */
     }
 
     .spectrum-tick:hover rect {

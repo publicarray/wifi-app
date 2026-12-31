@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -296,6 +297,11 @@ func (ws *WiFiService) performScan(ctx context.Context, iface string) {
 	defer ws.scanInFlight.Store(false)
 
 	aps, err := ws.scanWithBackoff(ctx, iface)
+	if ctx.Err() != nil {
+		// Scanning was stopped (or moved to another interface) while this scan
+		// was in flight: don't publish its stale results or a bogus error.
+		return
+	}
 	if err != nil {
 		slog.Error("scan failed", "event", "scan_error", "interface", iface, "err", err)
 		runtime.EventsEmit(ws.ctx, "scan:error", err.Error())
@@ -310,9 +316,6 @@ func (ws *WiFiService) performScan(ctx context.Context, iface string) {
 	if ws.unifiPoller != nil {
 		ws.unifiPoller.EnrichAccessPoints(aps)
 	}
-
-	// Aggregate data (read-only — no shared state touched)
-	result := ws.aggregateData(aps, iface)
 
 	// Gather client-link data BEFORE taking the write lock: backends may
 	// shell out (macOS wdutil/system_profiler can take seconds) and the
@@ -334,6 +337,13 @@ func (ws *WiFiService) performScan(ctx context.Context, iface string) {
 			localIP = ifaceIPv4(iface)
 		}
 	}
+
+	// Aggregate data (read-only — no shared state touched)
+	var connectedSSID, connectedBSSID string
+	if linkErr == nil && linkInfo["connected"] == "true" {
+		connectedSSID, connectedBSSID = linkInfo["ssid"], linkInfo["bssid"]
+	}
+	result := ws.aggregateData(aps, iface, connectedSSID, connectedBSSID)
 
 	// Commit aggregated results + refresh client stats under a single write
 	// lock, then snapshot what we're about to emit. The emits happen *after*
@@ -381,8 +391,9 @@ func (ws *WiFiService) scanWithBackoff(ctx context.Context, iface string) ([]Acc
 	return nil, lastErr
 }
 
-// aggregateData aggregates access point data into networks and channel info
-func (ws *WiFiService) aggregateData(aps []AccessPoint, iface string) *ScanResult {
+// aggregateData aggregates access point data into networks and channel info.
+// The connected SSID/BSSID (empty when disconnected) scope detectIssues.
+func (ws *WiFiService) aggregateData(aps []AccessPoint, iface, connectedSSID, connectedBSSID string) *ScanResult {
 	networkMap := make(map[string]*Network)
 	channelMap := make(map[int]*ChannelInfo)
 
@@ -453,7 +464,7 @@ func (ws *WiFiService) aggregateData(aps []AccessPoint, iface string) *ScanResul
 	networks := make([]Network, 0, len(networkMap))
 	for _, network := range networkMap {
 		// Detect issues
-		ws.detectIssues(network)
+		detectIssues(network, connectedSSID, connectedBSSID)
 		networks = append(networks, *network)
 	}
 
@@ -485,7 +496,11 @@ func (ws *WiFiService) aggregateData(aps []AccessPoint, iface string) *ScanResul
 }
 
 // detectIssues checks for WiFi configuration issues
-func (ws *WiFiService) detectIssues(network *Network) {
+//
+// Signal and channel checks only apply to networks the user is responsible for
+// (the connected one, or any on a matched UniFi AP). A neighbour's distant AP
+// being weak is expected, and flagging it buries the real findings.
+func detectIssues(network *Network, connectedSSID, connectedBSSID string) {
 	network.HasIssues = false
 	network.IssueMessages = []string{}
 
@@ -502,6 +517,16 @@ func (ws *WiFiService) detectIssues(network *Network) {
 			"Multiple security types detected for same SSID")
 	}
 
+	relevant := connectedSSID != "" && network.SSID == connectedSSID
+	for _, ap := range network.AccessPoints {
+		if ap.UniFiDeviceID != "" || (connectedBSSID != "" && strings.EqualFold(ap.BSSID, connectedBSSID)) {
+			relevant = true
+		}
+	}
+	if !relevant {
+		return
+	}
+
 	// Check for weak signal
 	if network.BestSignal < -80 {
 		network.HasIssues = true
@@ -509,15 +534,15 @@ func (ws *WiFiService) detectIssues(network *Network) {
 			"Weak signal strength (below -80 dBm)")
 	}
 
-	// Check for channel overlap (2.4 GHz only)
-	if network.Channel > 0 && network.Channel <= 14 {
-		if network.Channel == 1 || network.Channel == 6 || network.Channel == 11 {
-			// These are non-overlapping, so they're good
-		} else {
-			network.HasIssues = true
-			network.IssueMessages = append(network.IssueMessages,
-				fmt.Sprintf("Channel %d may overlap with adjacent channels", network.Channel))
+	// Check for channel overlap (2.4 GHz only). Go by band, not channel number:
+	// 6 GHz reuses numbers 1-13. Check every AP, not just the strongest.
+	for _, ap := range network.AccessPoints {
+		if ap.Band != "2.4GHz" || ap.Channel <= 0 || ap.Channel == 1 || ap.Channel == 6 || ap.Channel == 11 {
+			continue
 		}
+		network.HasIssues = true
+		network.IssueMessages = appendUnique(network.IssueMessages,
+			fmt.Sprintf("Channel %d may overlap with adjacent channels", ap.Channel))
 	}
 }
 
@@ -853,12 +878,40 @@ func (ws *WiFiService) IsScanning() bool {
 	return ws.scanning
 }
 
+const stickyClientAdvice = "Your device appears to be a 'sticky client' - it's staying connected to a weak AP when better options are available. Consider enabling 802.11k/v/r on your network or adjusting client roaming settings."
+
+// isStickyClientLocked reports whether we are currently on a weak AP while a
+// much stronger one serves the same SSID. Caller holds ws.mu.
+func (ws *WiFiService) isStickyClientLocked() bool {
+	if !ws.clientStats.Connected || ws.clientStats.SSID == "" || ws.clientStats.Signal >= -75 {
+		return false
+	}
+	for _, network := range ws.networks {
+		if network.SSID != ws.clientStats.SSID {
+			continue
+		}
+		for _, ap := range network.AccessPoints {
+			if !strings.EqualFold(ap.BSSID, ws.clientStats.BSSID) && ap.Signal > ws.clientStats.Signal+10 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // AnalyzeRoamingQuality analyzes roaming quality based on signal history.
 func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 	ws.mu.RLock()
 	defer ws.mu.RUnlock()
 
+	// Checked before the no-history return: a client that never roams is the
+	// typical sticky client.
+	stickyClient := ws.isStickyClientLocked()
+
 	if len(ws.roamingHistory) == 0 {
+		if stickyClient {
+			return RoamingQualityReport{StickyClient: true, RoamingAdvice: stickyClientAdvice}
+		}
 		return RoamingQualityReport{
 			RoamingAdvice: "No roaming data available yet. Connect to a network with multiple APs to see roaming analysis.",
 		}
@@ -912,20 +965,6 @@ func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 	excessiveRoaming := totalRoams > 10 && len(ws.signalHistory) > 0 &&
 		float64(totalRoams)/float64(len(ws.signalHistory))*100 > 5
 
-	stickyClient := false
-	if ws.clientStats.Connected && ws.clientStats.Signal < -75 && totalRoams == 0 {
-		for _, network := range ws.networks {
-			if network.SSID == ws.clientStats.SSID && len(network.AccessPoints) > 1 {
-				for _, ap := range network.AccessPoints {
-					if ap.BSSID != ws.clientStats.BSSID && ap.Signal > ws.clientStats.Signal+10 {
-						stickyClient = true
-						break
-					}
-				}
-			}
-		}
-	}
-
 	var timeSinceLastRoam string
 	lastRoam := ws.roamingHistory[len(ws.roamingHistory)-1]
 	timeSince := time.Since(lastRoam.Timestamp)
@@ -949,7 +988,7 @@ func (ws *WiFiService) AnalyzeRoamingQuality() RoamingQualityReport {
 	case excessiveRoaming:
 		advice = "Your device is roaming excessively. This may indicate overlapping AP coverage or unstable connections. Consider adjusting AP placement or roaming aggressiveness settings."
 	case stickyClient:
-		advice = "Your device appears to be a 'sticky client' - it's staying connected to a weak AP when better options are available. Consider enabling 802.11k/v/r on your network or adjusting client roaming settings."
+		advice = stickyClientAdvice
 	case avgSignalChange > 5:
 		advice = "Roaming is working well! Your device is successfully moving to stronger access points."
 	case avgSignalChange < -5:

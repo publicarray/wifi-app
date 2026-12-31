@@ -88,7 +88,7 @@ func TestParseInformationElements_StreamMixed(t *testing.T) {
 	// Real-world beacons concatenate many IEs. Make sure the walker handles
 	// a multi-element stream and populates several fields independently.
 	stream := concatIEs(
-		buildIE(7, []byte{'U', 'S', ' '}),                       // Country = "US "
+		buildIE(7, []byte{'U', 'S', 'I'}),                       // Country = "US", indoor
 		buildIE(70, []byte{0x02}),                               // RM: Neighbor Report
 		buildIE(127, []byte{0x00, 0x00, 0x08}),                  // Extended Caps: BSS Transition
 		buildIE(5, []byte{0x00, 0x02, 0x00}),                    // TIM: DTIM = 2
@@ -98,10 +98,9 @@ func TestParseInformationElements_StreamMixed(t *testing.T) {
 	var ap AccessPoint
 	parseInformationElements(stream, &ap)
 
-	// CountryCode preserves all 3 IE bytes (the third is the operating-class
-	// indicator, often " " or "X" / "I" / "O"). Frontend strips for display.
-	if ap.CountryCode != "US " {
-		t.Errorf("CountryCode = %q, want %q", ap.CountryCode, "US ")
+	// The third IE byte (operating environment) is not part of the code.
+	if ap.CountryCode != "US" {
+		t.Errorf("CountryCode = %q, want %q", ap.CountryCode, "US")
 	}
 	if !ap.NeighborReport {
 		t.Errorf("NeighborReport not set")
@@ -247,7 +246,7 @@ func TestParseInformationElements_BeaconHexFromHelper(t *testing.T) {
 	}
 	var ap AccessPoint
 	parseInformationElements(raw, &ap)
-	if ap.CountryCode != "US " || !ap.NeighborReport || !ap.BSSTransition || ap.DTIM != 2 {
+	if ap.CountryCode != "US" || !ap.NeighborReport || !ap.BSSTransition || ap.DTIM != 2 {
 		t.Errorf("ap = %+v", ap)
 	}
 }

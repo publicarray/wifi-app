@@ -139,7 +139,7 @@
         }
 
         EventsOn("networks:updated", (data) => {
-            if (typeof window !== "undefined" && import.meta.env?.development) {
+            if (typeof window !== "undefined" && import.meta.env?.DEV) {
                 const networksCount = data ? data.length : 0;
                 console.debug(`[wifi-app] Networks updated: ${networksCount} networks received`);
             }
@@ -150,7 +150,7 @@
         });
 
         EventsOn("client:updated", (data) => {
-            if (typeof window !== "undefined" && import.meta.env?.development) {
+            if (typeof window !== "undefined" && import.meta.env?.DEV) {
                 console.debug(
                     `[wifi-app] Client stats updated for ${data?.bssid || "?"} at channel ${data?.channel || "?"}`,
                 );
@@ -163,20 +163,20 @@
         });
 
         EventsOn("scan:error", (error) => {
-            if (typeof window !== "undefined" && import.meta.env?.development) {
+            if (typeof window !== "undefined" && import.meta.env?.DEV) {
                 console.error(`[wifi-app] Scan error: ${error}`);
             }
             errorMessage = error;
         });
 
         EventsOn("scan:debug", (message) => {
-            if (typeof window !== "undefined" && import.meta.env?.development) {
+            if (typeof window !== "undefined" && import.meta.env?.DEV) {
                 console.debug(`[wifi-app] Scan debug: ${message}`);
             }
         });
 
         EventsOn("scan:status", (status) => {
-            if (typeof window !== "undefined" && import.meta.env?.development) {
+            if (typeof window !== "undefined" && import.meta.env?.DEV) {
                 console.log(`[wifi-app] Scan ${status}`);
             }
         });
@@ -186,7 +186,7 @@
         });
 
         EventsOn("roaming:detected", (event) => {
-            if (typeof window !== "undefined" && import.meta.env?.development) {
+            if (typeof window !== "undefined" && import.meta.env?.DEV) {
                 console.debug("[wifi-app] Roaming detected:", event);
             }
             if (activeTab === "roaming") {

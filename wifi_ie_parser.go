@@ -523,10 +523,12 @@ func parseExtendedCapabilities(data []byte, ap *AccessPoint) {
 }
 
 func parseCountryIE(data []byte, ap *AccessPoint) {
-	if len(data) < 3 {
+	// Two-letter ISO code, then an environment byte (' ', 'I' or 'O') that is
+	// not part of the code.
+	if len(data) < 2 {
 		return
 	}
-	ap.CountryCode = strings.ToUpper(string(data[:3]))
+	ap.CountryCode = strings.ToUpper(string(data[:2]))
 }
 
 func parseVendorSpecificIE(data []byte, ap *AccessPoint) {

@@ -805,6 +805,9 @@ func cwBandAndFrequency(channel, band int) (string, int) {
 	case 2:
 		return "5GHz", 5000 + channel*5
 	case 3:
+		if channel == 2 {
+			return "6GHz", Freq5935MHz // the one channel off the 5950 grid
+		}
 		return "6GHz", 5950 + channel*5
 	}
 	freq := channelToFrequency(channel)
