@@ -32,6 +32,11 @@
     let unsubUniFi = null;
 
     onMount(async () => {
+        // Subscribe before the first await: if the panel is closed while the
+        // calls below are pending, onDestroy must already have the handle.
+        unsubUniFi = EventsOn("unifi:updated", (data) => {
+            unifiStatus = data;
+        });
         try {
             config = await GetConfig();
             latencyTargetsText = (config.latencyTargets || []).join(", ");
@@ -44,13 +49,12 @@
             // non-fatal: interface list is just a dropdown convenience
         }
         try {
-            unifiStatus = await GetUniFiStatus();
+            const snapshot = await GetUniFiStatus();
+            // An event that arrived meanwhile is newer than the snapshot.
+            if (!unifiStatus) unifiStatus = snapshot;
         } catch {
             // non-fatal: the status line just stays hidden
         }
-        unsubUniFi = EventsOn("unifi:updated", (data) => {
-            unifiStatus = data;
-        });
     });
 
     onDestroy(() => {

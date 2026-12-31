@@ -12,11 +12,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -27,8 +29,12 @@ import (
 // SaveConfig pokes the loop for an immediate re-poll when settings change.
 const uniFiPollInterval = 30 * time.Second
 
-// uniFiTickBudget bounds one full poll round (sites + devices + clients).
+// uniFiTickBudget bounds the essential requests (sites + devices + clients).
 const uniFiTickBudget = 25 * time.Second
+
+// uniFiDetailBudget separately bounds the optional requests that follow
+// (per-device diagnostics, WLANs, version).
+const uniFiDetailBudget = 15 * time.Second
 
 type UniFiPoller struct {
 	mu sync.RWMutex
@@ -39,10 +45,11 @@ type UniFiPoller struct {
 
 	running    bool
 	cancelLoop context.CancelFunc
+	cancelTick context.CancelFunc // aborts the poll round in progress
 	poke       chan struct{}
 
 	client     *uniFiClient
-	clientKey  string // url\x00key\x00insecure — client is rebuilt when it changes
+	clientKey  string // url\x00key\x00insecure\x00site — client is rebuilt when it changes
 	appVersion string // cached /info result per client
 
 	// vendorFn resolves a MAC to a vendor name for client-roster enrichment.
@@ -50,9 +57,9 @@ type UniFiPoller struct {
 	// OUI database; nil on platforms/backends that don't expose one.
 	vendorFn func(string) string
 
-	status         UniFiStatus
-	devices        []UniFiDeviceInfo // MACs normalized; matching source for enrichment
-	hiddenSSIDHint string            // controller name for hidden SSIDs, when unambiguous
+	status      UniFiStatus
+	devices     []UniFiDeviceInfo // MACs normalized; matching source for enrichment
+	hiddenWLANs []uniFiWLAN       // enabled hidden WLANs, when they share one name
 }
 
 // uniFiRosterCap bounds the per-device client roster carried in events so a
@@ -109,11 +116,18 @@ func (p *UniFiPoller) Stop() {
 
 // Poke asks the loop to re-poll now — called after SaveConfig so a freshly
 // entered URL/API key takes effect immediately instead of after the next
-// 30 s tick. Non-blocking; coalesces bursts.
+// 30 s tick. A round already in progress is abandoned, since it may be using
+// the old settings. Non-blocking; coalesces bursts.
 func (p *UniFiPoller) Poke() {
 	select {
 	case p.poke <- struct{}{}:
 	default:
+	}
+	p.mu.RLock()
+	cancel := p.cancelTick
+	p.mu.RUnlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -134,61 +148,145 @@ func (p *UniFiPoller) loop(ctx context.Context) {
 	}
 }
 
-func (p *UniFiPoller) tick(ctx context.Context) {
+func (p *UniFiPoller) tick(parent context.Context) {
+	// Registered before the config is read, so a Poke for a newer config
+	// either cancels this round or happened early enough for us to see it.
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	p.mu.Lock()
+	p.cancelTick = cancel
+	p.mu.Unlock()
+
 	cfg := p.cfg.Get()
 
 	if cfg.UniFiControllerURL == "" || cfg.UniFiAPIKey == "" {
-		p.publish(UniFiStatus{Configured: false}, nil, "")
+		p.mu.Lock()
+		p.client = nil // re-enabling starts from a fresh "waiting" status
+		p.mu.Unlock()
+		p.publish(UniFiStatus{Configured: false}, nil)
 		return
 	}
 
-	client := p.ensureClient(cfg)
-
-	tickCtx, cancel := context.WithTimeout(ctx, uniFiTickBudget)
-	defer cancel()
+	client, fresh := p.ensureClient(cfg)
 
 	status := UniFiStatus{
 		Configured:    true,
 		ControllerURL: cfg.UniFiControllerURL,
-		LastUpdated:   time.Now(),
+	}
+	if fresh {
+		// Drop any previous controller's data and show "waiting for first
+		// poll" instead of "not configured" while the requests run.
+		p.setHiddenWLANs(nil)
+		p.publish(status, nil)
+	}
+	status.LastUpdated = time.Now()
+
+	infos, ok := p.pollBasics(ctx, client, cfg, &status)
+	if ctx.Err() != nil {
+		return // superseded by Poke, or shutting down
+	}
+	if !ok {
+		p.publish(status, nil)
+		return
 	}
 
-	sites, err := client.Sites(tickCtx)
-	if err != nil {
-		status.Error = err.Error()
-		slog.Warn("unifi poll failed", "event", "unifi_error", "stage", "sites", "err", err)
-		p.publish(status, nil, "")
+	// Publish names/states/counts right away; the optional diagnostics below
+	// can be slow. Until they arrive, show the previous round's diagnostics.
+	p.mu.RLock()
+	prev := p.devices
+	status.ApplicationVersion = p.appVersion
+	p.mu.RUnlock()
+	status.Connected = true
+	status.Devices = withPreviousDetails(infos, prev)
+	p.publish(status, status.Devices)
+
+	detailCtx, cancelDetail := context.WithTimeout(ctx, uniFiDetailBudget)
+	defer cancelDetail()
+
+	var (
+		wg      sync.WaitGroup
+		version string
+		hidden  []uniFiWLAN
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		version = p.cachedAppVersion(detailCtx, client)
+	}()
+	go func() {
+		defer wg.Done()
+		// WLANs only feed hidden-SSID naming; many controller versions don't
+		// expose them and that's fine.
+		wlans, err := client.WLANs(detailCtx, status.SiteID)
+		if err != nil {
+			slog.Debug("unifi wlan list failed", "event", "unifi_wlans", "err", err)
+			return
+		}
+		hidden = pickHiddenWLANs(wlans)
+	}()
+	timedOut := enrichDeviceDetails(detailCtx, client, status.SiteID, infos)
+	wg.Wait()
+	if ctx.Err() != nil {
 		return
 	}
-	site, ok := pickUniFiSite(sites, cfg.UniFiSite)
-	if !ok {
+	resolveUplinks(infos)
+
+	if timedOut && status.Error == "" {
+		status.Error = "device diagnostics timed out — some health data is missing"
+	}
+	status.ApplicationVersion = version
+	status.Devices = infos
+	p.setHiddenWLANs(hidden)
+	p.publish(status, infos)
+}
+
+// pollBasics fetches sites, devices and clients, filling status and returning
+// the sorted device list. ok is false when no device list could be obtained
+// (status.Error then says why).
+func (p *UniFiPoller) pollBasics(parent context.Context, client *uniFiClient, cfg Config, status *UniFiStatus) (infos []UniFiDeviceInfo, ok bool) {
+	ctx, cancel := context.WithTimeout(parent, uniFiTickBudget)
+	defer cancel()
+
+	fail := func(stage, prefix string, err error) {
+		if parent.Err() != nil {
+			return // cancelled on purpose; nothing went wrong
+		}
+		status.Error = prefix + err.Error()
+		slog.Warn("unifi poll failed", "event", "unifi_error", "stage", stage, "err", err)
+	}
+
+	sites, err := client.Sites(ctx)
+	if err != nil {
+		fail("sites", "", err)
+		return nil, false
+	}
+	site, found := pickUniFiSite(sites, cfg.UniFiSite)
+	if !found {
 		status.Error = "controller returned no matching site"
-		p.publish(status, nil, "")
-		return
+		return nil, false
 	}
 	status.SiteID = site.ID
 	status.SiteName = site.Name
 
-	devices, err := client.Devices(tickCtx, site.ID)
+	devices, err := client.Devices(ctx, site.ID)
 	if err != nil {
-		status.Error = err.Error()
-		slog.Warn("unifi poll failed", "event", "unifi_error", "stage", "devices", "err", err)
-		p.publish(status, nil, "")
-		return
+		fail("devices", "", err)
+		return nil, false
 	}
 
 	// Clients are best-effort: a failure here still leaves the device list
-	// usable, just without per-AP client counts/rosters.
+	// usable, with client counts unknown (nil) rather than zero.
 	rosterByDevice := map[string][]UniFiClientInfo{}
-	clients, err := client.Clients(tickCtx, site.ID)
+	clients, err := client.Clients(ctx, site.ID)
+	clientsKnown := err == nil
 	if err != nil {
-		status.Error = "client list unavailable: " + err.Error()
-		slog.Warn("unifi poll degraded", "event", "unifi_error", "stage", "clients", "err", err)
+		fail("clients", "client list unavailable: ", err)
 	} else {
+		wireless, wired := 0, 0
 		for _, c := range clients {
 			switch strings.ToUpper(c.Type) {
 			case "WIRELESS":
-				status.WirelessClients++
+				wireless++
 				if c.UplinkDeviceID != "" {
 					mac := normalizeMAC(c.MACAddress)
 					vendor := ""
@@ -206,19 +304,14 @@ func (p *UniFiPoller) tick(ctx context.Context) {
 					})
 				}
 			case "WIRED":
-				status.WiredClients++
+				wired++
 			}
 		}
+		status.WirelessClients = intPtr(wireless)
+		status.WiredClients = intPtr(wired)
 	}
 
-	// WLAN list is best-effort and only feeds hidden-SSID naming; many
-	// controller versions don't expose it and that's fine.
-	hiddenSSIDHint := ""
-	if wlans, werr := client.WLANs(tickCtx, site.ID); werr == nil {
-		hiddenSSIDHint = pickHiddenWLANName(wlans)
-	}
-
-	infos := make([]UniFiDeviceInfo, 0, len(devices))
+	infos = make([]UniFiDeviceInfo, 0, len(devices))
 	for _, d := range devices {
 		roster := rosterByDevice[d.ID]
 		sort.Slice(roster, func(i, j int) bool {
@@ -227,7 +320,10 @@ func (p *UniFiPoller) tick(ctx context.Context) {
 			}
 			return roster[i].MAC < roster[j].MAC
 		})
-		count := len(roster)
+		var count *int
+		if clientsKnown {
+			count = intPtr(len(roster))
+		}
 		if len(roster) > uniFiRosterCap {
 			roster = roster[:uniFiRosterCap]
 		}
@@ -246,47 +342,99 @@ func (p *UniFiPoller) tick(ctx context.Context) {
 		})
 	}
 	sort.Slice(infos, func(i, j int) bool { return infos[i].Name < infos[j].Name })
-
-	// Deep diagnostics (uplink/mesh, radios, health) come from per-device
-	// endpoints; best-effort so a failure just leaves those fields empty.
-	// Sort is done first so the concurrent writers below never reorder the
-	// slice out from under the goroutines (each writes only its own index).
-	enrichDeviceDetails(tickCtx, client, site.ID, infos)
-	resolveUplinks(infos)
-
-	status.Connected = true
-	status.Devices = infos
-	status.ApplicationVersion = p.cachedAppVersion(tickCtx, client)
-
-	p.publish(status, infos, hiddenSSIDHint)
+	return infos, true
 }
 
-// pickHiddenWLANName returns the controller-configured name of the hidden
-// SSID when the site has exactly one enabled hidden WLAN. With zero or
-// several hidden WLANs there is no safe way to label a specific hidden BSSID,
-// so "" (don't label) is returned instead of guessing.
-func pickHiddenWLANName(wlans []uniFiWLAN) string {
-	var names []string
+// withPreviousDetails returns a copy of infos carrying the diagnostics from
+// the previous round, so they don't blink out while fresh ones are fetched.
+// infos itself is left untouched: it goes on to be enriched while the copy is
+// already visible to readers.
+func withPreviousDetails(infos, prev []UniFiDeviceInfo) []UniFiDeviceInfo {
+	byID := make(map[string]*UniFiDeviceInfo, len(prev))
+	for i := range prev {
+		byID[prev[i].ID] = &prev[i]
+	}
+	out := make([]UniFiDeviceInfo, len(infos))
+	copy(out, infos)
+	for i := range out {
+		old, ok := byID[out[i].ID]
+		if !ok {
+			continue
+		}
+		out[i].UplinkDeviceID = old.UplinkDeviceID
+		out[i].UplinkName = old.UplinkName
+		out[i].UplinkPortSpeedMbps = old.UplinkPortSpeedMbps
+		out[i].UptimeSec = old.UptimeSec
+		out[i].CPUPct = old.CPUPct
+		out[i].MemPct = old.MemPct
+		out[i].LoadAvg1 = old.LoadAvg1
+		out[i].UplinkTxBps = old.UplinkTxBps
+		out[i].UplinkRxBps = old.UplinkRxBps
+		out[i].Radios = old.Radios
+	}
+	return out
+}
+
+// pickHiddenWLANs returns the enabled hidden WLANs when they all share one
+// name. With several differently named hidden WLANs there is no safe way to
+// label a specific hidden BSSID, so nil (don't label) is returned instead of
+// guessing.
+func pickHiddenWLANs(wlans []uniFiWLAN) []uniFiWLAN {
+	var out []uniFiWLAN
 	for _, w := range wlans {
-		if w.Enabled != nil && !*w.Enabled {
+		hidden, _ := w.hiddenFlag()
+		if !w.isEnabled() || !hidden || w.displayName() == "" {
 			continue
 		}
-		hidden := w.Hidden || (w.HideSSID != nil && *w.HideSSID)
-		if !hidden {
-			continue
+		if len(out) > 0 && out[0].displayName() != w.displayName() {
+			return nil
 		}
-		name := w.SSID
-		if name == "" {
-			name = w.Name
+		out = append(out, w)
+	}
+	return out
+}
+
+// wlanCouldBe reports whether a hidden BSSID on the given device is consistent
+// with the WLAN's configured bands, AP assignment and security.
+func wlanCouldBe(w uniFiWLAN, deviceID string, ap *AccessPoint) bool {
+	if len(w.FrequenciesGHz) > 0 {
+		match := false
+		for _, f := range w.FrequenciesGHz {
+			if ap.Band == strconv.FormatFloat(f, 'f', -1, 64)+"GHz" {
+				match = true
+			}
 		}
-		if name != "" {
-			names = appendUnique(names, name)
+		if !match {
+			return false
 		}
 	}
-	if len(names) == 1 {
-		return names[0]
+	if w.DeviceFilter != nil {
+		// Tag-based assignment isn't resolved to devices, so it can't be
+		// confirmed; DeviceIDs is empty then and nothing matches.
+		match := false
+		for _, id := range w.DeviceFilter.DeviceIDs {
+			if id == deviceID {
+				match = true
+			}
+		}
+		if !match {
+			return false
+		}
 	}
-	return ""
+	sec := strings.ToUpper(ap.Security)
+	switch cfg := strings.ToUpper(w.Security.Type); {
+	case sec == "" || cfg == "":
+		return true
+	case cfg == "OPEN":
+		return sec == "OPEN" || strings.Contains(sec, "OWE")
+	case strings.HasPrefix(cfg, "WPA2_WPA3"):
+		return strings.HasPrefix(sec, "WPA2") || strings.HasPrefix(sec, "WPA3")
+	case strings.HasPrefix(cfg, "WPA2"):
+		return strings.HasPrefix(sec, "WPA2")
+	case strings.HasPrefix(cfg, "WPA3"):
+		return strings.HasPrefix(sec, "WPA3")
+	}
+	return true
 }
 
 // uniFiDeepPollConcurrency bounds how many device detail/stats requests run
@@ -307,11 +455,10 @@ func hasFeature(features []string, name string) bool {
 // per-device detail + latest-statistics endpoints concurrently. Best-effort:
 // any per-device error leaves that device's extended fields at their zero
 // value. Each goroutine writes only its own slice index, so no lock is needed
-// and the slice must not be reordered while this runs.
-func enrichDeviceDetails(ctx context.Context, client *uniFiClient, siteID string, infos []UniFiDeviceInfo) {
-	if len(infos) == 0 {
-		return
-	}
+// and the slice must not be reordered while this runs. Reports whether any
+// request timed out (as opposed to the endpoint not being available).
+func enrichDeviceDetails(ctx context.Context, client *uniFiClient, siteID string, infos []UniFiDeviceInfo) bool {
+	var timedOut atomic.Bool
 	sem := make(chan struct{}, uniFiDeepPollConcurrency)
 	var wg sync.WaitGroup
 	for i := range infos {
@@ -320,14 +467,41 @@ func enrichDeviceDetails(ctx context.Context, client *uniFiClient, siteID string
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			mergeDeviceDetail(ctx, client, siteID, &infos[i])
+			if mergeDeviceDetail(ctx, client, siteID, &infos[i]) {
+				timedOut.Store(true)
+			}
 		}(i)
 	}
 	wg.Wait()
+	return timedOut.Load()
 }
 
-// mergeDeviceDetail fetches and merges detail + stats for one device.
-func mergeDeviceDetail(ctx context.Context, client *uniFiClient, siteID string, info *UniFiDeviceInfo) {
+// isUniFiTimeout matches wrapped context deadlines and http.Client timeouts.
+func isUniFiTimeout(err error) bool {
+	var t interface{ Timeout() bool }
+	return errors.As(err, &t) && t.Timeout()
+}
+
+// uplinkPortSpeed returns the speed of the uplink port when it can be
+// identified: the API doesn't say which port is the uplink, so that is only
+// when exactly one port is up. Otherwise 0.
+func uplinkPortSpeed(ports []uniFiPort) int {
+	up, speed := 0, 0
+	for _, p := range ports {
+		if strings.EqualFold(p.State, "UP") {
+			up++
+			speed = p.SpeedMbps
+		}
+	}
+	if up != 1 {
+		return 0
+	}
+	return speed
+}
+
+// mergeDeviceDetail fetches and merges detail + stats for one device,
+// reporting whether either request timed out.
+func mergeDeviceDetail(ctx context.Context, client *uniFiClient, siteID string, info *UniFiDeviceInfo) (timedOut bool) {
 	detail, derr := client.DeviceDetail(ctx, siteID, info.ID)
 	if derr == nil {
 		info.UplinkDeviceID = detail.Uplink.DeviceID
@@ -337,41 +511,38 @@ func mergeDeviceDetail(ctx context.Context, client *uniFiClient, siteID string, 
 		// reliable proxy either (a PoE-injected mesh AP still links its port,
 		// and "parent is an AP" covers both wired daisy-chains and mesh). So
 		// medium is deliberately NOT inferred; we surface topology + the
-		// uplink port's negotiated speed only.
-		for _, p := range detail.Interfaces.Ports {
-			if strings.EqualFold(p.State, "UP") && p.SpeedMbps > info.UplinkPortSpeedMbps {
-				info.UplinkPortSpeedMbps = p.SpeedMbps
-			}
+		// uplink port's negotiated speed only, when that port is certain.
+		if info.UplinkDeviceID != "" {
+			info.UplinkPortSpeedMbps = uplinkPortSpeed(detail.Interfaces.Ports)
 		}
 	} else {
+		timedOut = isUniFiTimeout(derr)
 		slog.Debug("unifi device detail failed", "event", "unifi_detail", "device", info.ID, "err", derr)
 	}
 
 	stats, serr := client.DeviceStats(ctx, siteID, info.ID)
 	if serr != nil {
 		slog.Debug("unifi device stats failed", "event", "unifi_stats", "device", info.ID, "err", serr)
-		return
+		return timedOut || isUniFiTimeout(serr)
 	}
 	info.UptimeSec = stats.UptimeSec
 	info.UplinkTxBps = stats.Uplink.TxRateBps
 	info.UplinkRxBps = stats.Uplink.RxRateBps
-	if stats.CPUUtilizationPct > 0 {
-		info.CPUPct = floatPtr(stats.CPUUtilizationPct)
-	}
-	if stats.MemoryUtilizationPct > 0 {
-		info.MemPct = floatPtr(stats.MemoryUtilizationPct)
-	}
-	if stats.LoadAverage1Min > 0 {
-		info.LoadAvg1 = floatPtr(stats.LoadAverage1Min)
-	}
+	info.CPUPct = stats.CPUUtilizationPct
+	info.MemPct = stats.MemoryUtilizationPct
+	info.LoadAvg1 = stats.LoadAverage1Min
 	// Join live TX-retry rates onto the configured radios by band.
 	for _, r := range stats.Interfaces.Radios {
+		if r.TxRetriesPct == nil {
+			continue
+		}
 		for i := range info.Radios {
 			if info.Radios[i].Band == r.FrequencyGHz {
-				info.Radios[i].TxRetriesPct = floatPtr(r.TxRetriesPct)
+				info.Radios[i].TxRetriesPct = r.TxRetriesPct
 			}
 		}
 	}
+	return timedOut
 }
 
 // radiosFromDetail converts the detail radio entries into UI radio infos.
@@ -412,17 +583,19 @@ func resolveUplinks(infos []UniFiDeviceInfo) {
 }
 
 // ensureClient returns the HTTP client, rebuilding it when the controller
-// URL / API key / TLS setting changed since the last tick.
-func (p *UniFiPoller) ensureClient(cfg Config) *uniFiClient {
-	key := cfg.UniFiControllerURL + "\x00" + cfg.UniFiAPIKey + "\x00" + strconv.FormatBool(cfg.UniFiAllowInsecureTLS)
+// URL / API key / TLS setting / site changed since the last tick. fresh
+// reports a rebuild, i.e. nothing has been polled with these settings yet.
+func (p *UniFiPoller) ensureClient(cfg Config) (client *uniFiClient, fresh bool) {
+	key := cfg.UniFiControllerURL + "\x00" + cfg.UniFiAPIKey + "\x00" + strconv.FormatBool(cfg.UniFiAllowInsecureTLS) + "\x00" + cfg.UniFiSite
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.client == nil || p.clientKey != key {
 		p.client = newUniFiClient(cfg.UniFiControllerURL, cfg.UniFiAPIKey, cfg.UniFiAllowInsecureTLS)
 		p.clientKey = key
 		p.appVersion = ""
+		fresh = true
 	}
-	return p.client
+	return p.client, fresh
 }
 
 // cachedAppVersion fetches /info once per client lifetime (best-effort).
@@ -445,17 +618,22 @@ func (p *UniFiPoller) cachedAppVersion(ctx context.Context, client *uniFiClient)
 
 // publish stores the snapshot under lock and emits it after releasing —
 // same emit-off-lock rule as the rest of the app.
-func (p *UniFiPoller) publish(status UniFiStatus, devices []UniFiDeviceInfo, hiddenSSIDHint string) {
+func (p *UniFiPoller) publish(status UniFiStatus, devices []UniFiDeviceInfo) {
 	p.mu.Lock()
 	p.status = status
 	p.devices = devices
-	p.hiddenSSIDHint = hiddenSSIDHint
 	ctx := p.wailsCtx
 	p.mu.Unlock()
 
 	if ctx != nil {
 		wailsruntime.EventsEmit(ctx, p.eventName, status)
 	}
+}
+
+func (p *UniFiPoller) setHiddenWLANs(wlans []uniFiWLAN) {
+	p.mu.Lock()
+	p.hiddenWLANs = wlans
+	p.mu.Unlock()
 }
 
 // ResolveAPNames maps arbitrary BSSIDs (e.g. from roaming history, whose APs
@@ -500,11 +678,13 @@ func (p *UniFiPoller) Snapshot() UniFiStatus {
 func (p *UniFiPoller) EnrichAccessPoints(aps []AccessPoint) {
 	p.mu.RLock()
 	devices := p.devices
-	hiddenSSIDHint := p.hiddenSSIDHint
+	hiddenWLANs := p.hiddenWLANs
 	p.mu.RUnlock()
 	if len(devices) == 0 {
 		return
 	}
+	// Hidden BSSIDs that could be the hidden WLAN, per device + band.
+	hiddenCandidates := map[string][]int{}
 	for i := range aps {
 		d, ok := matchUniFiDevice(devices, aps[i].BSSID)
 		if !ok {
@@ -514,12 +694,24 @@ func (p *UniFiPoller) EnrichAccessPoints(aps []AccessPoint) {
 		aps[i].UniFiModel = d.Model
 		aps[i].UniFiIP = d.IP
 		aps[i].UniFiState = d.State
-		aps[i].UniFiClientCount = intPtr(d.ClientCount)
+		aps[i].UniFiClientCount = d.ClientCount
 		aps[i].UniFiDeviceID = d.ID
-		// Label hidden SSIDs on our own APs when the controller has exactly
-		// one enabled hidden WLAN (ambiguous sites get no label).
-		if aps[i].SSID == "" && hiddenSSIDHint != "" {
-			aps[i].UniFiHiddenSSID = hiddenSSIDHint
+		if aps[i].SSID == "" {
+			for _, w := range hiddenWLANs {
+				if wlanCouldBe(w, d.ID, &aps[i]) {
+					key := d.ID + "|" + aps[i].Band
+					hiddenCandidates[key] = append(hiddenCandidates[key], i)
+					break
+				}
+			}
+		}
+	}
+	// APs also broadcast hidden BSSIDs of their own (e.g. wireless mesh). If
+	// two on the same radio fit, there's no telling which is the WLAN: label
+	// neither. A lone fit is still an inference; the UI words it as "likely".
+	for _, idx := range hiddenCandidates {
+		if len(idx) == 1 {
+			aps[idx[0]].UniFiHiddenSSID = hiddenWLANs[0].displayName()
 		}
 	}
 }
@@ -547,7 +739,8 @@ func pickUniFiSite(sites []uniFiSite, preferred string) (uniFiSite, bool) {
 // (at least) three schemes seen in the field:
 //   - first octet mutated into locally-administered variants (68→6a→6e→…);
 //   - last octet incremented per additional SSID (older UAP models);
-//   - 4th octet stepped in 0x10 strides per SSID (U6/U7 era: 94→a4→b4→…).
+//   - 4th octet stepped in 0x10 strides per SSID (U6/U7 era: 94→a4→b4→…),
+//     wrapping past 0xff (f4→04).
 //
 // The heuristic: exact match first; otherwise ignore the first octet, anchor
 // on octets 2-3 (OUI tail), and accept either a small last-octet delta or a
@@ -635,6 +828,7 @@ func uniFiBSSIDScore(dev, bssid [6]int) int {
 		return -1
 	}
 	d3 := absInt(dev[3] - bssid[3])
+	d3 = min(d3, 0x100-d3) // the stride wraps within the octet
 	d4 := absInt(dev[4] - bssid[4])
 	d5 := absInt(dev[5] - bssid[5])
 

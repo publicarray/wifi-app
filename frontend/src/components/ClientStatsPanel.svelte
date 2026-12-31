@@ -129,13 +129,19 @@
 
     // Roster of wireless clients sharing our AP, from the UniFi controller.
     // Excludes this machine (matched by IP or MAC-ish local identifiers).
-    $: apRoster = (() => {
-        const deviceId = connectedAP?.unifiDeviceId;
-        if (!deviceId || !unifiStatus?.devices) return [];
-        const dev = unifiStatus.devices.find((d) => d.id === deviceId);
-        const roster = dev?.clients || [];
-        const ownIp = clientStats?.localIp;
-        return roster.filter((c) => !ownIp || c.ip !== ownIp);
+    $: apDevice = connectedAP?.unifiDeviceId
+        ? (unifiStatus?.devices || []).find((d) => d.id === connectedAP.unifiDeviceId)
+        : null;
+    $: apRoster = (apDevice?.clients || []).filter(
+        (c) => !clientStats?.localIp || c.ip !== clientStats.localIp,
+    );
+    // The roster is capped by the backend, so count the remainder from
+    // clientCount, less this machine when it was filtered out above.
+    $: apRosterMore = (() => {
+        const roster = apDevice?.clients || [];
+        const total = apDevice?.clientCount ?? roster.length;
+        const self = roster.length - apRoster.length;
+        return total - self - Math.min(apRoster.length, 8);
     })();
 
     // Tone helpers for capability rows: each row maps {Supported / Not
@@ -327,8 +333,8 @@
                                         <span class="ap-roster-ip mono">{c.ip || ""}</span>
                                     </div>
                                 {/each}
-                                {#if apRoster.length > 8}
-                                    <div class="ap-roster-more">+{apRoster.length - 8} more</div>
+                                {#if apRosterMore > 0}
+                                    <div class="ap-roster-more">+{apRosterMore} more</div>
                                 {/if}
                             </div>
                         {/if}

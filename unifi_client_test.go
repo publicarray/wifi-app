@@ -68,15 +68,26 @@ func newUniFiTestServer(t *testing.T, basePath string, nDevices, nClients int) *
 			}
 		})
 	}))
-	mux.HandleFunc(basePath+"/sites/site-1/wlans", auth(func(w http.ResponseWriter, r *http.Request) {
-		paginate(w, r, 2, func(i int) any {
-			return map[string]any{
-				"id":     fmt.Sprintf("wlan-%d", i),
-				"name":   []string{"Main", "IoT"}[i],
-				"hidden": i == 1,
-			}
-		})
+	// Shapes per the published v11.1.69 spec: hideName is in the details only.
+	wlan := func(i int) map[string]any {
+		return map[string]any{
+			"id":                         fmt.Sprintf("wlan-%d", i),
+			"name":                       []string{"Main", "IoT"}[i],
+			"enabled":                    true,
+			"broadcastingFrequenciesGHz": []float64{2.4},
+			"securityConfiguration":      map[string]any{"type": "WPA2_PERSONAL"},
+		}
+	}
+	mux.HandleFunc(basePath+"/sites/site-1/wifi/broadcasts", auth(func(w http.ResponseWriter, r *http.Request) {
+		paginate(w, r, 2, func(i int) any { return wlan(i) })
 	}))
+	for i := 0; i < 2; i++ {
+		mux.HandleFunc(fmt.Sprintf("%s/sites/site-1/wifi/broadcasts/wlan-%d", basePath, i), auth(func(w http.ResponseWriter, r *http.Request) {
+			detail := wlan(i)
+			detail["hideName"] = i == 1
+			_ = json.NewEncoder(w).Encode(detail)
+		}))
+	}
 	mux.HandleFunc(basePath+"/sites/site-1/clients", auth(func(w http.ResponseWriter, r *http.Request) {
 		paginate(w, r, nClients, func(i int) any {
 			return map[string]any{
@@ -164,11 +175,28 @@ func TestUniFiClient_WLANs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WLANs: %v", err)
 	}
-	if len(wlans) != 2 || wlans[1].Name != "IoT" || !wlans[1].Hidden {
-		t.Fatalf("unexpected wlans: %+v", wlans)
+	hidden := pickHiddenWLANs(wlans)
+	if len(wlans) != 2 || len(hidden) != 1 || hidden[0].Name != "IoT" {
+		t.Fatalf("wlans = %+v, hidden = %+v, want only IoT hidden", wlans, hidden)
 	}
-	if pickHiddenWLANName(wlans) != "IoT" {
-		t.Errorf("pickHiddenWLANName = %q, want IoT", pickHiddenWLANName(wlans))
+}
+
+func TestUniFiClient_WLANsFallsThroughHTTPErrors(t *testing.T) {
+	const base = "/proxy/network/integration/v1/sites"
+	mux := http.NewServeMux()
+	mux.HandleFunc(base, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{}`) })
+	mux.HandleFunc(base+"/site-1/wifi/broadcasts", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+	mux.HandleFunc(base+"/site-1/wlans", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"totalCount":1,"data":[{"id":"a","name":"IoT","hidden":true}]}`)
+	})
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
+
+	wlans, err := newUniFiClient(srv.URL, testAPIKey, true).WLANs(context.Background(), "site-1")
+	if err != nil || len(pickHiddenWLANs(wlans)) != 1 {
+		t.Fatalf("wlans = %+v, err = %v; want one hidden WLAN from the second path", wlans, err)
 	}
 }
 

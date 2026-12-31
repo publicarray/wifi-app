@@ -10,6 +10,7 @@
     $: aps = devices.filter((d) => d.isAccessPoint);
     $: infra = devices.filter((d) => !d.isAccessPoint);
     $: hasError = !!unifiStatus?.error;
+    $: waiting = !!unifiStatus?.configured && !unifiStatus.connected && !hasError;
     $: updatableCount = devices.filter((d) => d.firmwareUpdatable).length;
 
     // Which device rosters are expanded (by device id).
@@ -128,15 +129,15 @@
 
         <div class="sum-stats">
             <div class="stat">
-                <div class="stat-val">{aps.length}</div>
+                <div class="stat-val">{unifiStatus.connected ? aps.length : "—"}</div>
                 <div class="stat-lbl">APs</div>
             </div>
             <div class="stat">
-                <div class="stat-val">{unifiStatus.wirelessClients ?? 0}</div>
+                <div class="stat-val">{unifiStatus.wirelessClients ?? "—"}</div>
                 <div class="stat-lbl">wireless</div>
             </div>
             <div class="stat">
-                <div class="stat-val">{unifiStatus.wiredClients ?? 0}</div>
+                <div class="stat-val">{unifiStatus.wiredClients ?? "—"}</div>
                 <div class="stat-lbl">wired</div>
             </div>
             {#if updatableCount > 0}
@@ -156,7 +157,9 @@
         <div class="err-bar">{unifiStatus.error}</div>
     {/if}
 
-    {#if devices.length === 0 && !hasError}
+    {#if waiting}
+        <div class="empty-sub pad">Waiting for first poll…</div>
+    {:else if devices.length === 0 && !hasError}
         <div class="empty-sub pad">No devices reported by the controller yet.</div>
     {/if}
 
@@ -287,6 +290,8 @@
                             </tbody>
                         </table>
                     {/if}
+                {:else if d.clientCount == null}
+                    <div class="no-clients">wireless clients unknown</div>
                 {:else}
                     <div class="no-clients">no wireless clients</div>
                 {/if}

@@ -90,20 +90,21 @@ type uniFiDeviceDetail struct {
 
 // uniFiDeviceStats is GET /sites/{id}/devices/{id}/statistics/latest — the
 // live health snapshot (uptime, CPU/memory/load, uplink throughput, per-radio
-// TX retry rate).
+// TX retry rate). Gauges are pointers because the API marks them optional and
+// a missing value must not be mistaken for a real 0.
 type uniFiDeviceStats struct {
-	UptimeSec            int64   `json:"uptimeSec"`
-	CPUUtilizationPct    float64 `json:"cpuUtilizationPct"`
-	MemoryUtilizationPct float64 `json:"memoryUtilizationPct"`
-	LoadAverage1Min      float64 `json:"loadAverage1Min"`
+	UptimeSec            int64    `json:"uptimeSec"`
+	CPUUtilizationPct    *float64 `json:"cpuUtilizationPct"`
+	MemoryUtilizationPct *float64 `json:"memoryUtilizationPct"`
+	LoadAverage1Min      *float64 `json:"loadAverage1Min"`
 	Uplink               struct {
 		TxRateBps int64 `json:"txRateBps"`
 		RxRateBps int64 `json:"rxRateBps"`
 	} `json:"uplink"`
 	Interfaces struct {
 		Radios []struct {
-			FrequencyGHz float64 `json:"frequencyGHz"`
-			TxRetriesPct float64 `json:"txRetriesPct"`
+			FrequencyGHz float64  `json:"frequencyGHz"`
+			TxRetriesPct *float64 `json:"txRetriesPct"`
 		} `json:"radios"`
 	} `json:"interfaces"`
 }
@@ -128,31 +129,75 @@ type uniFiInfo struct {
 	ApplicationVersion string `json:"applicationVersion"`
 }
 
-// uniFiWLAN is one configured SSID broadcast. Field names are parsed
-// tolerantly (name/ssid, hidden/hideSsid) because the WLAN endpoint shape
-// varies across Network app versions and is not runtime-verified here.
+// uniFiWLAN is one configured SSID broadcast. The published API (v11.1.69)
+// reports the hidden flag as `hideName`, and only from the per-broadcast
+// details endpoint. ssid/hidden/hideSsid are tolerated as undocumented
+// variants for the older /wlans path.
 type uniFiWLAN struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	SSID     string `json:"ssid"`
 	Enabled  *bool  `json:"enabled"`
-	Hidden   bool   `json:"hidden"`
+	HideName *bool  `json:"hideName"`
+	Hidden   *bool  `json:"hidden"`
 	HideSSID *bool  `json:"hideSsid"`
+
+	// Where the WLAN is broadcast. Empty frequencies = not reported; nil
+	// filter = every AP.
+	FrequenciesGHz []float64 `json:"broadcastingFrequenciesGHz"`
+	DeviceFilter   *struct {
+		Type      string   `json:"type"` // DEVICES / DEVICE_TAGS
+		DeviceIDs []string `json:"deviceIds"`
+	} `json:"broadcastingDeviceFilter"`
+	Security struct {
+		Type string `json:"type"` // OPEN / WPA2_PERSONAL / WPA2_WPA3_PERSONAL / ...
+	} `json:"securityConfiguration"`
+}
+
+func (w uniFiWLAN) isEnabled() bool { return w.Enabled == nil || *w.Enabled }
+
+// hiddenFlag returns whether the SSID is hidden, and whether the controller
+// reported that at all.
+func (w uniFiWLAN) hiddenFlag() (hidden, known bool) {
+	for _, f := range []*bool{w.HideName, w.Hidden, w.HideSSID} {
+		if f != nil {
+			known = true
+			hidden = hidden || *f
+		}
+	}
+	return hidden, known
+}
+
+func (w uniFiWLAN) displayName() string {
+	if w.SSID != "" {
+		return w.SSID
+	}
+	return w.Name
 }
 
 // errUniFiNotFound marks an HTTP 404 so callers can distinguish "endpoint
 // not available on this controller version" from real failures.
 var errUniFiNotFound = errors.New("not found")
 
+// uniFiHTTPError is an HTTP failure other than an auth rejection or 404.
+type uniFiHTTPError struct {
+	status int
+	path   string
+}
+
+func (e *uniFiHTTPError) Error() string {
+	return fmt.Sprintf("unifi: HTTP %d for %s", e.status, e.path)
+}
+
 // errUniFiWLANUnsupported is returned once WLAN listing has been probed and
 // found unavailable; callers should stop asking.
 var errUniFiWLANUnsupported = errors.New("unifi: wlan listing not supported by this controller")
 
 // uniFiWLANPathCandidates are the known homes of the SSID-broadcast list
-// across Network app versions, probed in order.
+// across Network app versions, probed in order (documented path first).
 var uniFiWLANPathCandidates = []string{
-	"/sites/%s/wlans",
 	"/sites/%s/wifi/broadcasts",
+	"/sites/%s/wlans",
 }
 
 // uniFiPage is the pagination envelope every v1 list endpoint uses.
@@ -265,7 +310,7 @@ func (c *uniFiClient) getJSON(ctx context.Context, path string, out any) error {
 	case status == http.StatusNotFound:
 		return fmt.Errorf("unifi: endpoint %s: %w", path, errUniFiNotFound)
 	case status != http.StatusOK:
-		return fmt.Errorf("unifi: HTTP %d for %s", status, path)
+		return &uniFiHTTPError{status: status, path: path}
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("unifi: decode %s: %w", path, err)
@@ -331,7 +376,9 @@ func (c *uniFiClient) DeviceStats(ctx context.Context, siteID, deviceID string) 
 // WLANs lists the configured SSID broadcasts. The endpoint path moved across
 // Network app versions, so candidates are probed once; a controller that
 // serves none of them is remembered as unsupported and the feature (hidden
-// SSID naming) silently degrades.
+// SSID naming) degrades. Enabled WLANs whose list entry lacks the hidden flag
+// are completed from the details endpoint; if any of those requests fails the
+// whole call fails, because the hidden set would be incomplete.
 func (c *uniFiClient) WLANs(ctx context.Context, siteID string) ([]uniFiWLAN, error) {
 	c.mu.Lock()
 	path := c.wlanPath
@@ -342,25 +389,62 @@ func (c *uniFiClient) WLANs(ctx context.Context, siteID string) ([]uniFiWLAN, er
 		return nil, errUniFiWLANUnsupported
 	}
 	if path != "" {
-		return fetchAllPages[uniFiWLAN](ctx, c, fmt.Sprintf(path, siteID))
+		return c.fetchWLANs(ctx, fmt.Sprintf(path, siteID))
 	}
 
+	var lastErr error
+
 	for _, candidate := range uniFiWLANPathCandidates {
-		wlans, err := fetchAllPages[uniFiWLAN](ctx, c, fmt.Sprintf(candidate, siteID))
+		listPath := fmt.Sprintf(candidate, siteID)
+		wlans, err := fetchAllPages[uniFiWLAN](ctx, c, listPath)
 		if err == nil {
 			c.mu.Lock()
 			c.wlanPath = candidate
 			c.mu.Unlock()
-			return wlans, nil
+			return c.completeWLANs(ctx, listPath, wlans)
 		}
-		if !errors.Is(err, errUniFiNotFound) {
-			// Auth/network problem — don't mark unsupported, just fail this call.
+		if errors.Is(err, errUniFiNotFound) {
+			continue
+		}
+		var httpErr *uniFiHTTPError
+		if !errors.As(err, &httpErr) {
+			// Auth/network problem — the other candidate would fail the same way.
 			return nil, err
 		}
+		// Some versions answer unknown routes with 400/405 rather than 404.
+		lastErr = err
+	}
+	if lastErr != nil {
+		// Not a clean "endpoint absent": may be transient, so retry next poll.
+		return nil, lastErr
 	}
 
 	c.mu.Lock()
 	c.wlanUnsupported = true
 	c.mu.Unlock()
 	return nil, errUniFiWLANUnsupported
+}
+
+func (c *uniFiClient) fetchWLANs(ctx context.Context, listPath string) ([]uniFiWLAN, error) {
+	wlans, err := fetchAllPages[uniFiWLAN](ctx, c, listPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.completeWLANs(ctx, listPath, wlans)
+}
+
+// completeWLANs replaces enabled entries that lack the hidden flag with their
+// details record.
+func (c *uniFiClient) completeWLANs(ctx context.Context, listPath string, wlans []uniFiWLAN) ([]uniFiWLAN, error) {
+	for i, w := range wlans {
+		if _, known := w.hiddenFlag(); known || !w.isEnabled() || w.ID == "" {
+			continue
+		}
+		var detail uniFiWLAN
+		if err := c.getJSON(ctx, listPath+"/"+w.ID, &detail); err != nil {
+			return nil, err
+		}
+		wlans[i] = detail
+	}
+	return wlans, nil
 }

@@ -70,7 +70,7 @@ type AccessPoint struct {
 	UniFiState       string `json:"unifiState,omitempty"`       // ONLINE / OFFLINE / ...
 	UniFiClientCount *int   `json:"unifiClientCount,omitempty"` // wireless clients on this device; nil when unknown
 	UniFiDeviceID    string `json:"unifiDeviceId,omitempty"`    // controller device id (joins to UniFiStatus.Devices)
-	UniFiHiddenSSID  string `json:"unifiHiddenSsid,omitempty"`  // controller-configured name of a hidden SSID, when unambiguous
+	UniFiHiddenSSID  string `json:"unifiHiddenSsid,omitempty"`  // likely name of a hidden SSID (inferred from controller config, not observed)
 }
 
 // Network represents a WiFi network (SSID) that may have multiple access points
@@ -312,7 +312,7 @@ type UniFiDeviceInfo struct {
 	IP              string            `json:"ip"`
 	State           string            `json:"state"`
 	FirmwareVersion string            `json:"firmwareVersion,omitempty"`
-	ClientCount     int               `json:"clientCount"`       // wireless clients uplinked to this device
+	ClientCount     *int              `json:"clientCount,omitempty"` // wireless clients uplinked to this device; nil when unknown
 	Clients         []UniFiClientInfo `json:"clients,omitempty"` // roster backing ClientCount (capped)
 
 	// Extended diagnostics (device detail + statistics/latest endpoints).
@@ -320,7 +320,7 @@ type UniFiDeviceInfo struct {
 	FirmwareUpdatable   bool             `json:"firmwareUpdatable,omitempty"`   // controller has a newer firmware
 	UplinkDeviceID      string           `json:"uplinkDeviceId,omitempty"`      // parent device id in the topology
 	UplinkName          string           `json:"uplinkName,omitempty"`          // resolved parent device name (topology only)
-	UplinkPortSpeedMbps int              `json:"uplinkPortSpeedMbps,omitempty"` // negotiated speed of the uplink port, when reported
+	UplinkPortSpeedMbps int              `json:"uplinkPortSpeedMbps,omitempty"` // negotiated speed of the uplink port; 0 when it can't be identified
 	UptimeSec           int64            `json:"uptimeSec,omitempty"`           // seconds since last boot; 0 = unknown
 	CPUPct              *float64         `json:"cpuPct,omitempty"`              // CPU utilization; nil when absent
 	MemPct              *float64         `json:"memPct,omitempty"`              // memory utilization; nil when absent
@@ -342,7 +342,7 @@ type UniFiStatus struct {
 	SiteID             string            `json:"siteId,omitempty"`
 	SiteName           string            `json:"siteName,omitempty"`
 	Devices            []UniFiDeviceInfo `json:"devices,omitempty"`
-	WirelessClients    int               `json:"wirelessClients"`
-	WiredClients       int               `json:"wiredClients"`
+	WirelessClients    *int              `json:"wirelessClients,omitempty"` // nil when the client list is unavailable
+	WiredClients       *int              `json:"wiredClients,omitempty"`    // nil when the client list is unavailable
 	LastUpdated        time.Time         `json:"lastUpdated"`
 }
