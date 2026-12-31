@@ -20,10 +20,10 @@ const (
 	powerMinSamples   = 20
 	powerMinSpreadDb  = 10 // less variation than this means nobody walked anywhere
 	powerCoChannelDbm = -82
-	powerMaxSampleAge = 8 * time.Second // the OS keeps reporting APs it no longer hears
-	powerMissesForGap = 2               // a single missed scan is normal
-	powerMaxSamples   = 5000            // per radio, > 5 h at the default interval
-	powerSharedPct    = 20              // share of samples that makes an overlap worth reporting
+	powerSeenSlack    = time.Second // clock rounding between a scan start and "last seen"
+	powerMissesForGap = 2           // a single missed scan is normal
+	powerMaxSamples   = 5000        // per radio, > 5 h at the default interval
+	powerSharedPct    = 20          // share of samples that makes an overlap worth reporting
 
 	// Published client behaviour (Apple, "Wi-Fi roaming support"): iPhone and
 	// iPad keep their AP until it drops below -70 dBm, and move only to one at
@@ -48,7 +48,8 @@ const (
 
 type powerRadio struct {
 	report  PowerRadioReport
-	signals []int // samples where this radio was the best one in its band
+	device  string // controller device id, once matched
+	signals []int  // samples where this radio was the best one in its band
 	missed  int
 	busySum int // channel utilisation reported by the AP itself
 	busyN   int
@@ -72,6 +73,7 @@ type powerSurvey struct {
 	lastBest  map[string]string // band -> radio key
 	misses    map[string]int    // band -> consecutive scans without an own radio
 	keys      map[string]string // BSSID -> radio key
+	carries   map[string]bool   // radio keys known to broadcast the surveyed SSID
 	lastRoam  *RoamingEvent
 }
 
@@ -82,6 +84,7 @@ func newPowerSurvey(ssid string, now time.Time) *powerSurvey {
 		lastBest: map[string]string{},
 		misses:   map[string]int{},
 		keys:     map[string]string{},
+		carries:  map[string]bool{},
 	}
 }
 
@@ -90,34 +93,90 @@ type heardRadio struct {
 	channel, signal   int
 }
 
-// record adds one scan.
-func (s *powerSurvey) record(aps []AccessPoint, now time.Time) {
+// radioKey names the radio behind a BSSID. One radio broadcasts a BSSID per
+// SSID; those the controller matches to the same device and band are merged.
+// The answer is remembered, because the match comes and goes with the
+// controller connection while the radio stays the same.
+func (s *powerSurvey) radioKey(ap AccessPoint) string {
+	bssid := strings.ToLower(ap.BSSID)
+	old, known := s.keys[bssid]
+	if ap.UniFiDeviceID == "" {
+		if known {
+			return old
+		}
+		s.keys[bssid] = bssid
+		return bssid
+	}
+	key := ap.UniFiDeviceID + "/" + ap.Band
+	if known && old == bssid {
+		s.mergeRadio(old, key)
+	}
+	s.keys[bssid] = key
+	return key
+}
+
+// mergeRadio moves what was recorded under one key to another.
+func (s *powerSurvey) mergeRadio(from, to string) {
+	src := s.radios[from]
+	delete(s.radios, from)
+	if s.carries[from] {
+		s.carries[to] = true
+	}
+	for band, key := range s.lastBest {
+		if key == from {
+			s.lastBest[band] = to
+		}
+	}
+	dst := s.radios[to]
+	if src == nil {
+		return
+	}
+	if dst == nil {
+		s.radios[to] = src
+		return
+	}
+	dst.signals = append(dst.signals, src.signals...)
+	dst.missed += src.missed
+	dst.heard += src.heard
+	dst.busySum += src.busySum
+	dst.busyN += src.busyN
+	dst.weak += src.weak
+	dst.weakCovered += src.weakCovered
+	dst.sameChannel += src.sameChannel
+	dst.bounces += src.bounces
+	dst.clinging += src.clinging
+	dst.report.Broadcasts = max(dst.report.Broadcasts, src.report.Broadcasts)
+}
+
+// record adds one completed scan. APs not heard since scanStart are leftovers
+// the OS still lists.
+func (s *powerSurvey) record(aps []AccessPoint, scanStart time.Time) {
 	if !s.running {
 		return
 	}
 
-	// One radio broadcasts a BSSID per SSID. Merge those the controller says
-	// belong together; other BSSIDs of the surveyed SSID stand for themselves.
 	groups := map[string][]AccessPoint{}
 	broadcasts := map[string]int{} // band/channel -> audible BSSIDs, neighbours included
-	anyFresh := false
 	for _, ap := range aps {
-		if ap.Signal >= 0 || now.Sub(ap.LastSeen) > powerMaxSampleAge {
+		if ap.Signal >= 0 || ap.LastSeen.Before(scanStart.Add(-powerSeenSlack)) {
 			continue
 		}
-		anyFresh = true
 		broadcasts[fmt.Sprintf("%s/%d", ap.Band, ap.Channel)]++
-		key := strings.ToLower(ap.BSSID)
-		if ap.UniFiDeviceID != "" {
-			key = ap.UniFiDeviceID + "/" + ap.Band
-		} else if ap.SSID != s.ssid {
-			continue
+		_, known := s.keys[strings.ToLower(ap.BSSID)]
+		if !known && ap.UniFiDeviceID == "" && ap.SSID != s.ssid {
+			continue // someone else's
+		}
+		key := s.radioKey(ap)
+		if ap.SSID == s.ssid || ap.UniFiHiddenSSID == s.ssid {
+			s.carries[key] = true
 		}
 		groups[key] = append(groups[key], ap)
-		s.keys[strings.ToLower(ap.BSSID)] = key
 	}
-	if !anyFresh {
-		return // cached results only: says nothing about this spot
+	// An own radio that doesn't offer this network gives it no coverage.
+	for key := range groups {
+		if !s.carries[key] {
+			delete(groups, key)
+		}
 	}
 	s.scans++
 
@@ -138,7 +197,10 @@ func (s *powerSurvey) record(aps []AccessPoint, now time.Time) {
 		}
 		r.heard++
 		r.report.BSSID, r.report.Band, r.report.Channel = lead.BSSID, lead.Band, lead.Channel
-		r.report.Name, r.report.PowerMode = lead.UniFiName, lead.UniFiPowerMode
+		if lead.UniFiDeviceID != "" {
+			r.device = lead.UniFiDeviceID
+			r.report.Name, r.report.PowerMode = lead.UniFiName, lead.UniFiPowerMode
+		}
 		r.report.TxPower = lead.TxPower
 		r.report.Broadcasts = max(r.report.Broadcasts, broadcasts[fmt.Sprintf("%s/%d", lead.Band, lead.Channel)])
 		for _, ap := range group {
@@ -149,7 +211,7 @@ func (s *powerSurvey) record(aps []AccessPoint, now time.Time) {
 			}
 		}
 		byBand[lead.Band] = append(byBand[lead.Band], heardRadio{
-			key: key, device: lead.UniFiDeviceID, band: lead.Band, channel: lead.Channel,
+			key: key, device: r.device, band: lead.Band, channel: lead.Channel,
 			signal: int(math.Round(float64(sum) / float64(len(group)))),
 		})
 	}
@@ -207,7 +269,6 @@ func (s *powerSurvey) record(aps []AccessPoint, now time.Time) {
 			noteWeak(s.radios[key])
 		}
 	}
-
 }
 
 // recordRoam notes when this device switches between two APs and straight back.

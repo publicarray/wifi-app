@@ -194,6 +194,51 @@ func TestPowerSurveyFallbackAndLoad(t *testing.T) {
 	}
 }
 
+func TestPowerSurveyOtherSSIDIsNoCoverage(t *testing.T) {
+	s := newPowerSurvey("Mine", time.Now())
+	iot := surveyAP("garage", "iot", "5GHz", 44, -40)
+	iot.SSID = "IoT"
+	walk(s, 40, -30, -50, func(sig int) []AccessPoint {
+		return []AccessPoint{surveyAP("d", "a", "5GHz", 36, sig), iot}
+	})
+	for range 3 {
+		s.record([]AccessPoint{iot}, time.Now())
+	}
+	if r := onlyRadio(t, s, "a"); r.Verdict != powerGaps {
+		t.Errorf("got %s, want %s: an IoT-only AP does not cover this network", r.Verdict, powerGaps)
+	}
+	if n := len(s.status().Radios); n != 1 {
+		t.Errorf("got %d radios, want only the one with this network", n)
+	}
+}
+
+func TestPowerSurveyControllerMatchComesAndGoes(t *testing.T) {
+	s := newPowerSurvey("Mine", time.Now())
+	for i := range 60 {
+		device := "d" // matched only during the middle of the walk
+		if i < 20 || i >= 40 {
+			device = ""
+		}
+		a := surveyAP(device, "a", "5GHz", 36, -30-i/3)
+		if device != "" {
+			a.UniFiName = "Studio"
+		}
+		s.record([]AccessPoint{a}, time.Now())
+	}
+	got := s.status().Radios
+	if len(got) != 1 || got[0].Samples != 60 || got[0].Name != "Studio" || got[0].Strongest != -30 {
+		t.Errorf("want one radio with all 60 samples, got %+v", got)
+	}
+}
+
+func TestStopScanningEndsPowerSurvey(t *testing.T) {
+	ws := &WiFiService{scanning: true, powerSurvey: newPowerSurvey("Mine", time.Now())}
+	ws.StopScanning()
+	if ws.GetPowerSurvey().Running {
+		t.Error("the walk still claims to be running without scans")
+	}
+}
+
 func TestPowerSurveyOwnership(t *testing.T) {
 	s := newPowerSurvey("Mine", time.Now())
 	guest := surveyAP("d", "guest", "5GHz", 36, -50)

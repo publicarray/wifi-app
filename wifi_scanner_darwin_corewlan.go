@@ -517,7 +517,6 @@ func coreWLANScanNetworks(iface string) ([]AccessPoint, error) {
 			// that requires per-AP IE inspection (BSSColor, BSSLoad, 802.11k/v/r,
 			// DTIM, WPS, MaxPhyRate) stays at its zero value.
 			OFDMADownlink: hasHE || hasEHT,
-			OFDMAUplink:   hasHE || hasEHT,
 			TWTSupport:    hasHE || hasEHT,
 			MUMIMO:        hasVHT || hasHE || hasEHT,
 			Beamforming:   hasVHT || hasHE || hasEHT,

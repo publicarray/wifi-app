@@ -259,7 +259,8 @@
 
             // Band segmented filter
             if (filterBand && filterBand !== "All") {
-                if (networkBand(network) !== filterBand) return false;
+                // Any AP on the band counts, not just the strongest one.
+                if (!(network.accessPoints || []).some((ap) => ap.band === filterBand)) return false;
             }
 
             // Security chip — coarse buckets that map to the design.

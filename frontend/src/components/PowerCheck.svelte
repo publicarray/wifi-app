@@ -22,7 +22,13 @@
     };
 
     onMount(async () => {
-        unsubscribe = EventsOn("power:updated", (s) => (status = s));
+        unsubscribe = EventsOn("power:updated", (s) => {
+            // A scan that was being published when the walk ended (or a new one
+            // began) can still deliver an older state.
+            const age = Date.parse(s.startedAt) - Date.parse(status?.startedAt);
+            if (age < 0 || (age === 0 && s.running && !status.running)) return;
+            status = s;
+        });
         try {
             status = await GetPowerSurvey();
         } catch (err) {
@@ -72,7 +78,7 @@
     {/if}
 
     {#if radios.length > 0}
-        {#each radios as r (r.bssid)}
+        {#each radios as r (`${r.band}/${r.bssid}`)}
             {@const v = VERDICTS[r.verdict] || VERDICTS.collecting}
             <div class="radio">
                 <div class="radio-main">

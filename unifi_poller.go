@@ -772,6 +772,7 @@ func matchUniFiDevice(devices []UniFiDeviceInfo, bssid string) (UniFiDeviceInfo,
 
 	bestScore := -1
 	bestCount := 0
+	candidates := 0
 	var best UniFiDeviceInfo
 	for _, d := range devices {
 		dOct, ok := macOctets(d.MAC)
@@ -782,6 +783,7 @@ func matchUniFiDevice(devices []UniFiDeviceInfo, bssid string) (UniFiDeviceInfo,
 		if score < 0 {
 			continue
 		}
+		candidates++
 		switch {
 		case bestScore < 0 || score < bestScore:
 			bestScore = score
@@ -790,6 +792,11 @@ func matchUniFiDevice(devices []UniFiDeviceInfo, bssid string) (UniFiDeviceInfo,
 		case score == bestScore:
 			bestCount++
 		}
+	}
+	// A stride plus a shifted last octet fits neighbouring units almost equally
+	// well, so there it takes a sole candidate.
+	if bestScore >= uniFiStrideOffsetScore && candidates > 1 {
+		return UniFiDeviceInfo{}, false
 	}
 	if bestScore >= 0 && bestCount == 1 {
 		return best, true
@@ -826,6 +833,10 @@ func macOctets(mac string) ([6]int, bool) {
 	return out, true
 }
 
+// uniFiStrideOffsetScore is the lowest score of a match that needs both a
+// 4th-octet stride and a shifted last octet.
+const uniFiStrideOffsetScore = 24
+
 // uniFiBSSIDScore rates how plausibly bssid derives from a device base MAC.
 // Returns -1 for no match; lower non-negative scores are closer matches.
 // The first octet is ignored entirely (locally-administered variants).
@@ -849,8 +860,9 @@ func uniFiBSSIDScore(dev, bssid [6]int) int {
 	// octet dominates the score: it tells neighbouring units apart, while the
 	// stride only counts SSIDs.
 	const maxStrideLastOctetDelta = 3
-	if d4 == 0 && d5 <= maxStrideLastOctetDelta && d3 != 0 && d3 <= 0x70 && d3%0x10 == 0 {
-		return 16 + 8*d5 + d3/0x10
+	offset := bssid[5] - dev[5] // radios count up from the base MAC
+	if d4 == 0 && offset >= 0 && offset <= maxStrideLastOctetDelta && d3 != 0 && d3 <= 0x70 && d3%0x10 == 0 {
+		return uniFiStrideOffsetScore - 8 + 8*offset + d3/0x10
 	}
 	return -1
 }

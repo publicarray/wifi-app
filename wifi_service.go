@@ -202,14 +202,23 @@ func (ws *WiFiService) StartScanning(iface string) error {
 // StopScanning stops the periodic scanning
 func (ws *WiFiService) StopScanning() {
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
-
 	if ws.cancelFunc != nil {
 		ws.cancelFunc()
 		ws.cancelFunc = nil
 	}
-
 	ws.scanning = false
+
+	// Without scans a power check records nothing, so end the walk too.
+	surveying := ws.powerSurvey != nil && ws.powerSurvey.running
+	if surveying {
+		ws.powerSurvey.running = false
+	}
+	powerSnapshot := ws.powerSurvey.status()
+	ws.mu.Unlock()
+
+	if surveying && ws.ctx != nil {
+		runtime.EventsEmit(ws.ctx, "power:updated", powerSnapshot)
+	}
 }
 
 // Close stops scanning and releases scanner resources.
@@ -297,7 +306,11 @@ func (ws *WiFiService) performScan(ctx context.Context, iface string) {
 	}
 	defer ws.scanInFlight.Store(false)
 
+	scanStart := time.Now()
 	aps, err := ws.scanWithBackoff(ctx, iface)
+	if b, ok := ws.scanner.(interface{ LastScanStart() time.Time }); ok {
+		scanStart = b.LastScanStart()
+	}
 	if ctx.Err() != nil {
 		// Scanning was stopped (or moved to another interface) while this scan
 		// was in flight: don't publish its stale results or a bogus error.
@@ -355,8 +368,8 @@ func (ws *WiFiService) performScan(ctx context.Context, iface string) {
 	ws.channelInfo = result.Channels
 	ws.recordAPSignalHistoryLocked(aps, result.Timestamp)
 	surveying := ws.powerSurvey != nil && ws.powerSurvey.running
-	if surveying {
-		ws.powerSurvey.record(aps, time.Now())
+	if surveying && !scanStart.IsZero() { // cached results say nothing about this spot
+		ws.powerSurvey.record(aps, scanStart)
 	}
 	roamingEvent := ws.updateClientStatsLocked(iface, linkInfo, linkErr, stationStats, stationErr, gateway, localIP)
 	networksSnapshot := ws.networks

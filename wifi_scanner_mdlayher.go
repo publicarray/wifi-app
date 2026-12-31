@@ -17,7 +17,13 @@ type WiFiScannerNL80211 struct {
 	ouiLookup *OUILookup
 	parser    *mdlayherParser
 	initErr   error
+
+	lastScanStart time.Time // zero when the last ScanNetworks fell back to cached results
 }
+
+// LastScanStart returns when the scan behind the latest ScanNetworks result
+// began, or zero if that result came from the kernel's cache.
+func (s *WiFiScannerNL80211) LastScanStart() time.Time { return s.lastScanStart }
 
 const activeScanTimeout = 20 * time.Second
 
@@ -108,7 +114,9 @@ func (s *WiFiScannerNL80211) ScanNetworks(iface string) ([]AccessPoint, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), activeScanTimeout)
 	defer cancel()
+	s.lastScanStart = time.Now()
 	if err := s.client.Scan(ctx, targetInterface); err != nil {
+		s.lastScanStart = time.Time{}
 		// EBUSY on the trigger means someone else (NetworkManager,
 		// wpa_supplicant, our own previous scan) has an active scan in flight
 		// on this radio. The kernel still has the last scan results cached

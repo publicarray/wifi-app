@@ -96,6 +96,15 @@ func TestMatchUniFiDevice_StrideWithRadioOffset(t *testing.T) {
 		t.Errorf("last octet too far from the base matched %+v", got)
 	}
 
+	if got, ok := matchUniFiDevice(devices, "5a:d6:1f:bf:14:28"); ok {
+		t.Errorf("an address below the base MAC matched %+v", got)
+	}
+	// Two units fit: base+3 of one, base+1 of the other.
+	near := append(devices[:1:1], UniFiDeviceInfo{Name: "Near", MAC: "58:d6:1f:af:14:2b"})
+	if got, ok := matchUniFiDevice(near, "5a:d6:1f:bf:14:2c"); ok {
+		t.Errorf("ambiguous offset matched %+v", got)
+	}
+
 	// Two units one apart: the exact last octet wins at any stride.
 	devices = append(devices, UniFiDeviceInfo{Name: "Next", MAC: "58:d6:1f:af:14:2a"})
 	if got, ok := matchUniFiDevice(devices, "5a:d6:1f:1f:14:2a"); !ok || got.Name != "Next" {
